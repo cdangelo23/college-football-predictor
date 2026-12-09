@@ -70,10 +70,41 @@ try:
         with tab_training:
             st.subheader(f"Chronological validation: {metrics['validation_season']}")
             m1, m2, m3 = st.columns(3)
-            m1.metric("Spread MAE", f"{metrics['spread_mae']:.1f} points")
-            m2.metric("Total MAE", f"{metrics['total_mae']:.1f} points")
-            m3.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption(f"Validation games: {metrics['games']:,}. These are historical model errors, not betting guarantees.")
+            m1.metric("Model spread MAE", f"{metrics['spread_mae']:.1f} points")
+            m2.metric("Model total MAE", f"{metrics['total_mae']:.1f} points")
+            m3.metric("Model winner accuracy", f"{metrics['winner_accuracy']:.1%}")
+            st.caption(
+                f"Validation games: {metrics['games']:,}. These are historical errors, not betting guarantees."
+            )
+            comparison_rows = [{
+                "Approach": "Trained model",
+                "Spread MAE": metrics["spread_mae"],
+                "Total MAE": metrics["total_mae"],
+                "Winner accuracy": metrics["winner_accuracy"],
+            }]
+            for name, scores in metrics["baselines"].items():
+                comparison_rows.append({
+                    "Approach": name,
+                    "Spread MAE": scores["spread_mae"],
+                    "Total MAE": scores["total_mae"],
+                    "Winner accuracy": scores["winner_accuracy"],
+                })
+            comparison = pd.DataFrame(comparison_rows)
+            st.subheader("Simple baseline comparison")
+            st.dataframe(
+                comparison.style.format({
+                    "Spread MAE": "{:.2f}",
+                    "Total MAE": "{:.2f}",
+                    "Winner accuracy": "{:.1%}",
+                }),
+                width="stretch",
+                hide_index=True,
+            )
+            st.caption(
+                "Training-set average predicts the prior seasons' mean margin and total. "
+                "Team form blends each team's pregame scoring average with its opponent's "
+                "points-allowed average. Lower MAE and higher winner accuracy are better."
+            )
 
     with tab_training:
         st.subheader("Training dataset, 2020–2025")
@@ -96,7 +127,13 @@ try:
             if upcoming.empty:
                 st.info("No unplayed 2026 fixtures are available in the returned data.")
             else:
-                cols = [c for c in ["week", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "projected_home_score", "projected_away_score"] if c in upcoming.columns]
+                cols = [
+                    c for c in [
+                        "week", "homeTeam", "awayTeam", "projected_home_spread",
+                        "projected_total", "predicted_winner", "projected_home_score",
+                        "projected_away_score",
+                    ] if c in upcoming.columns
+                ]
                 st.dataframe(upcoming[cols], width="stretch", hide_index=True)
 
 except CFBDConfigError as exc:
