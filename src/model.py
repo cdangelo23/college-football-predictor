@@ -43,7 +43,13 @@ class Predictor:
 def _regressor() -> object:
     return make_pipeline(
         SimpleImputer(strategy="median", add_indicator=True),
-        HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23),
+        HistGradientBoostingRegressor(
+            loss="absolute_error",
+            max_iter=150,
+            learning_rate=0.06,
+            l2_regularization=1.0,
+            random_state=23,
+        ),
     )
 
 
@@ -111,7 +117,7 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         average_scores.update(season=validation_season, games=int(len(valid)))
         baseline_average_rows.append(average_scores)
 
-        medians = fit[BASE_FEATURE_COLUMNS].median().fillna(0.0)
+        medians = BASE_FEATURE_COLUMNS and fit[BASE_FEATURE_COLUMNS].median().fillna(0.0)
         form = valid[BASE_FEATURE_COLUMNS].fillna(medians)
         home = (form["home_pregame_points_for"] + form["away_pregame_points_against"]) / 2
         away = (form["away_pregame_points_for"] + form["home_pregame_points_against"]) / 2
