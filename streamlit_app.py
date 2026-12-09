@@ -58,53 +58,39 @@ try:
     if st.button("Train model and generate 2026 projections", type="primary"):
         try:
             validation = chronological_validation(training)
-            predictor = train_predictor(training)
+            predictor = train_predictor(training, use_elo=True)
             st.session_state["predictor"] = predictor
             st.session_state["validation"] = validation
-            st.success("Trained separate spread and total models on completed 2020–2025 games.")
+            st.success("Completed matched walk-forward comparison with Elo enabled and disabled; trained final projection model with Elo enabled.")
         except ValueError as exc:
             st.error(str(exc))
 
     if "validation" in st.session_state:
         metrics = st.session_state["validation"]
         with tab_training:
-            st.subheader(f"Chronological validation: {metrics['validation_season']}")
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Model spread MAE", f"{metrics['spread_mae']:.1f} points")
-            m2.metric("Model total MAE", f"{metrics['total_mae']:.1f} points")
-            m3.metric("Model winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption(
-                f"Validation games: {metrics['games']:,}. These are historical errors, not betting guarantees."
-            )
-            comparison_rows = [{
-                "Approach": "Trained model",
-                "Spread MAE": metrics["spread_mae"],
-                "Total MAE": metrics["total_mae"],
-                "Winner accuracy": metrics["winner_accuracy"],
-            }]
-            for name, scores in metrics["baselines"].items():
-                comparison_rows.append({
+            st.subheader(f"Walk-forward Elo comparison (average across seasons through {metrics['validation_season']})")
+            elo_rows = []
+            for name, scores in metrics["elo_comparison"].items():
+                elo_rows.append({
                     "Approach": name,
                     "Spread MAE": scores["spread_mae"],
                     "Total MAE": scores["total_mae"],
                     "Winner accuracy": scores["winner_accuracy"],
                 })
-            comparison = pd.DataFrame(comparison_rows)
-            st.subheader("Simple baseline comparison")
-            st.dataframe(
-                comparison.style.format({
-                    "Spread MAE": "{:.2f}",
-                    "Total MAE": "{:.2f}",
-                    "Winner accuracy": "{:.1%}",
-                }),
-                width="stretch",
-                hide_index=True,
-            )
-            st.caption(
-                "Training-set average predicts the prior seasons' mean margin and total. "
-                "Team form blends each team's pregame scoring average with its opponent's "
-                "points-allowed average. Lower MAE and higher winner accuracy are better."
-            )
+            st.dataframe(pd.DataFrame(elo_rows).style.format({"Spread MAE": "{:.2f}", "Total MAE": "{:.2f}", "Winner accuracy": "{:.1%}"}), width="stretch", hide_index=True)
+            st.caption("Both configurations use the same seasons, folds, targets, and model settings. Elo-disabled excludes all three Elo columns. Lower MAE and higher accuracy are better.")
+
+            st.subheader(f"Latest validation season: {metrics['validation_season']}")
+            latest_rows = []
+            for name, scores in metrics["elo_latest_season"].items():
+                latest_rows.append({"Approach": name, "Spread MAE": scores["spread_mae"], "Total MAE": scores["total_mae"], "Winner accuracy": scores["winner_accuracy"]})
+            st.dataframe(pd.DataFrame(latest_rows).style.format({"Spread MAE": "{:.2f}", "Total MAE": "{:.2f}", "Winner accuracy": "{:.1%}"}), width="stretch", hide_index=True)
+
+            baseline_rows = []
+            for name, scores in metrics["baselines"].items():
+                baseline_rows.append({"Approach": name, "Spread MAE": scores["spread_mae"], "Total MAE": scores["total_mae"], "Winner accuracy": scores["winner_accuracy"]})
+            st.subheader("Baseline comparison (walk-forward average)")
+            st.dataframe(pd.DataFrame(baseline_rows).style.format({"Spread MAE": "{:.2f}", "Total MAE": "{:.2f}", "Winner accuracy": "{:.1%}"}), width="stretch", hide_index=True)
 
     with tab_training:
         st.subheader("Training dataset, 2020–2025")
@@ -127,13 +113,7 @@ try:
             if upcoming.empty:
                 st.info("No unplayed 2026 fixtures are available in the returned data.")
             else:
-                cols = [
-                    c for c in [
-                        "week", "homeTeam", "awayTeam", "projected_home_spread",
-                        "projected_total", "predicted_winner", "projected_home_score",
-                        "projected_away_score",
-                    ] if c in upcoming.columns
-                ]
+                cols = [c for c in ["week", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "projected_home_score", "projected_away_score"] if c in upcoming.columns]
                 st.dataframe(upcoming[cols], width="stretch", hide_index=True)
 
 except CFBDConfigError as exc:

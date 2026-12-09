@@ -12,6 +12,9 @@ from sklearn.pipeline import make_pipeline
 from .features import FEATURE_COLUMNS
 
 TARGETS = {"spread": "point_spread", "total": "total_points"}
+ELO_FEATURE_COLUMNS = ["home_pregame_elo", "away_pregame_elo", "pregame_elo_difference"]
+BASE_FEATURE_COLUMNS = [column for column in FEATURE_COLUMNS if column not in ELO_FEATURE_COLUMNS]
+SCORE_KEYS = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
 
 
 @dataclass
@@ -44,19 +47,20 @@ def _regressor() -> object:
     )
 
 
-def train_predictor(training_games: pd.DataFrame) -> Predictor:
-    required = set(FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
+def train_predictor(training_games: pd.DataFrame, use_elo: bool = True) -> Predictor:
+    feature_columns = FEATURE_COLUMNS if use_elo else BASE_FEATURE_COLUMNS
+    required = set(feature_columns) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
     if missing:
         raise ValueError(f"Training data missing columns: {sorted(missing)}")
     data = training_games.dropna(subset=list(TARGETS.values())).copy()
     if data.empty:
         raise ValueError("No completed training games with targets are available.")
-    x = data[FEATURE_COLUMNS]
+    x = data[feature_columns]
     return Predictor(
         _regressor().fit(x, data[TARGETS["spread"]]),
         _regressor().fit(x, data[TARGETS["total"]]),
-        FEATURE_COLUMNS,
+        list(feature_columns),
     )
 
 
@@ -72,17 +76,21 @@ def _scores(actual: pd.DataFrame, margin: np.ndarray, total: np.ndarray) -> dict
     }
 
 
+def _weighted_average(rows: list[dict], field: str) -> float:
+    return float(np.average([row[field] for row in rows], weights=[row["games"] for row in rows]))
+
+
 def chronological_validation(training_games: pd.DataFrame) -> dict:
-    """Walk forward through seasons and compare model with simple baselines."""
+    """Walk forward and compare identical model configurations with Elo on/off."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()
     seasons = sorted(pd.to_numeric(completed["season"], errors="coerce").dropna().astype(int).unique())
     if len(seasons) < 3:
         raise ValueError("At least three completed seasons are needed for walk-forward validation.")
 
-    season_rows = []
+    elo_rows = []
+    no_elo_rows = []
     baseline_average_rows = []
     baseline_team_rows = []
-    score_keys = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
 
     for validation_season in seasons[1:]:
         fit = completed[completed["season"] < validation_season]
@@ -90,11 +98,12 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         if fit.empty or valid.empty:
             continue
 
-        model = train_predictor(fit)
-        predictions = model.predict(valid)
-        model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
-        model_scores.update(season=validation_season, games=int(len(valid)))
-        season_rows.append(model_scores)
+        for use_elo, rows in ((True, elo_rows), (False, no_elo_rows)):
+            model = train_predictor(fit, use_elo=use_elo)
+            predictions = model.predict(valid)
+            scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
+            scores.update(season=validation_season, games=int(len(valid)))
+            rows.append(scores)
 
         avg_margin = np.full(len(valid), fit["point_spread"].mean())
         avg_total = np.full(len(valid), fit["total_points"].mean())
@@ -102,31 +111,34 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         average_scores.update(season=validation_season, games=int(len(valid)))
         baseline_average_rows.append(average_scores)
 
-        medians = fit[FEATURE_COLUMNS].median().fillna(0.0)
-        form = valid[FEATURE_COLUMNS].fillna(medians)
+        medians = fit[BASE_FEATURE_COLUMNS].median().fillna(0.0)
+        form = valid[BASE_FEATURE_COLUMNS].fillna(medians)
         home = (form["home_pregame_points_for"] + form["away_pregame_points_against"]) / 2
         away = (form["away_pregame_points_for"] + form["home_pregame_points_against"]) / 2
         team_scores = _scores(valid, (home - away).to_numpy(), (home + away).to_numpy())
         team_scores.update(season=validation_season, games=int(len(valid)))
         baseline_team_rows.append(team_scores)
 
-    if not season_rows:
+    if not elo_rows:
         raise ValueError("Unable to form any walk-forward validation folds.")
 
-    def weighted_average(rows: list[dict], field: str) -> float:
-        return float(np.average([row[field] for row in rows], weights=[row["games"] for row in rows]))
-
-    latest = season_rows[-1]
+    latest = elo_rows[-1]
+    latest_no_elo = no_elo_rows[-1]
     baselines = {
-        "Training-set average": {key: weighted_average(baseline_average_rows, key) for key in score_keys},
-        "Team form": {key: weighted_average(baseline_team_rows, key) for key in score_keys},
+        "Training-set average": {key: _weighted_average(baseline_average_rows, key) for key in SCORE_KEYS},
+        "Team form": {key: _weighted_average(baseline_team_rows, key) for key in SCORE_KEYS},
+    }
+    comparison = {
+        "Elo enabled": {key: _weighted_average(elo_rows, key) for key in SCORE_KEYS},
+        "Elo disabled": {key: _weighted_average(no_elo_rows, key) for key in SCORE_KEYS},
     }
     return {
         "validation_season": latest["season"],
         "games": latest["games"],
-        **{key: latest[key] for key in score_keys if key != "winner_accuracy"},
-        "winner_accuracy": latest["winner_accuracy"],
-        "walk_forward": season_rows,
-        "walk_forward_average": {key: weighted_average(season_rows, key) for key in score_keys},
+        **{key: latest[key] for key in SCORE_KEYS},
+        "walk_forward": elo_rows,
+        "walk_forward_average": comparison["Elo enabled"],
+        "elo_comparison": comparison,
+        "elo_latest_season": {"Elo enabled": {key: latest[key] for key in SCORE_KEYS}, "Elo disabled": {key: latest_no_elo[key] for key in SCORE_KEYS}},
         "baselines": baselines,
     }
