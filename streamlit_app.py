@@ -74,23 +74,36 @@ try:
             m2.metric("Model total MAE", f"{metrics['total_mae']:.1f} points")
             m3.metric("Model winner accuracy", f"{metrics['winner_accuracy']:.1%}")
             st.caption(
+                f"Latest validation season: {metrics['validation_season']}. "
                 f"Validation games: {metrics['games']:,}. These are historical errors, not betting guarantees."
             )
+
             comparison_rows = [{
-                "Approach": "Trained model",
+                "Approach": f"Trained model (latest: {metrics['validation_season']})",
                 "Spread MAE": metrics["spread_mae"],
                 "Total MAE": metrics["total_mae"],
                 "Winner accuracy": metrics["winner_accuracy"],
             }]
+            walk_forward_average = metrics["walk_forward_average"]
+            comparison_rows.append({
+                "Approach": "Trained model (walk-forward average)",
+                "Spread MAE": walk_forward_average["spread_mae"],
+                "Total MAE": walk_forward_average["total_mae"],
+                "Winner accuracy": walk_forward_average["winner_accuracy"],
+            })
             for name, scores in metrics["baselines"].items():
                 comparison_rows.append({
-                    "Approach": name,
+                    "Approach": f"{name} (walk-forward average)",
                     "Spread MAE": scores["spread_mae"],
                     "Total MAE": scores["total_mae"],
                     "Winner accuracy": scores["winner_accuracy"],
                 })
             comparison = pd.DataFrame(comparison_rows)
-            st.subheader("Simple baseline comparison")
+            st.subheader("Side-by-side validation comparison")
+            st.caption(
+                "The latest-season model result is shown separately. Compare the walk-forward-average "
+                "model row with the baseline rows for an apples-to-apples summary across the same folds."
+            )
             st.dataframe(
                 comparison.style.format({
                     "Spread MAE": "{:.2f}",
