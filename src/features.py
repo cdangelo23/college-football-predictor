@@ -19,9 +19,11 @@ FEATURE_COLUMNS = [
     "pregame_elo_difference",
 ]
 
+ELO_WARMUP_GAMES = 3
+
 
 def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
-    """Build chronological, pregame team-form and Elo features."""
+    """Build chronological pregame features with Elo tracked but gated for warm-up games."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
     missing = required - set(games.columns)
     if missing:
@@ -61,22 +63,40 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
 
             home_team = str(row.home_team_key)
             away_team = str(row.away_team_key)
-            home_elo = elo.get((season, home_team), 1500.0)
-            away_elo = elo.get((season, away_team), 1500.0)
-            record["home_pregame_elo"] = home_elo
-            record["away_pregame_elo"] = away_elo
-            record["pregame_elo_difference"] = home_elo - away_elo + 35.0
+            home_games = len(history[(season, home_team)])
+            away_games = len(history[(season, away_team)])
+
+            if home_games >= ELO_WARMUP_GAMES:
+                record["home_pregame_elo"] = elo.get((season, home_team), 1500.0)
+            else:
+                record["home_pregame_elo"] = float("nan")
+
+            if away_games >= ELO_WARMUP_GAMES:
+                record["away_pregame_elo"] = elo.get((season, away_team), 1500.0)
+            else:
+                record["away_pregame_elo"] = float("nan")
+
+            home_usable = home_games >= ELO_WARMUP_GAMES
+            away_usable = away_games >= ELO_WARMUP_GAMES
+            if home_usable and away_usable:
+                record["pregame_elo_difference"] = (
+                    record["home_pregame_elo"] - record["away_pregame_elo"] + 35.0
+                )
+            else:
+                record["pregame_elo_difference"] = float("nan")
+
             feature_records[row.id] = record
 
             home_points = getattr(row, "_home_points")
             away_points = getattr(row, "_away_points")
             if pd.notna(home_points) and pd.notna(away_points):
+                home_elo = elo.get((season, home_team), 1500.0)
+                away_elo = elo.get((season, away_team), 1500.0)
                 home_margin = float(home_points - away_points)
                 expected_home = 1.0 / (1.0 + 10.0 ** ((away_elo - (home_elo + 35.0)) / 400.0))
                 actual_home = 1.0 if home_margin > 0 else 0.0 if home_margin < 0 else 0.5
                 margin_multiplier = max(1.0, abs(home_margin) ** 0.8 / 10.0)
-                k_factor = 20.0 * margin_multiplier
-                elo_change = k_factor * (actual_home - expected_home)
+                elo_change = 20.0 * margin_multiplier * (actual_home - expected_home)
                 pending_updates.extend([
                     (season, home_team, float(home_points), float(away_points), float(home_margin > 0), elo_change),
                     (season, away_team, float(away_points), float(home_points), float(home_margin < 0), -elo_change),
