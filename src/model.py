@@ -73,7 +73,7 @@ def _scores(actual: pd.DataFrame, margin: np.ndarray, total: np.ndarray) -> dict
 
 
 def chronological_validation(training_games: pd.DataFrame) -> dict:
-    """Walk forward through training seasons and compare against simple baselines."""
+    """Walk forward through seasons and compare model with simple baselines."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()
     seasons = sorted(pd.to_numeric(completed["season"], errors="coerce").dropna().astype(int).unique())
     if len(seasons) < 3:
@@ -82,6 +82,7 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
     season_rows = []
     baseline_average_rows = []
     baseline_team_rows = []
+    score_keys = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
 
     for validation_season in seasons[1:]:
         fit = completed[completed["season"] < validation_season]
@@ -92,14 +93,13 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         model = train_predictor(fit)
         predictions = model.predict(valid)
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
-        model_scores["season"] = validation_season
-        model_scores["games"] = int(len(valid))
+        model_scores.update(season=validation_season, games=int(len(valid)))
         season_rows.append(model_scores)
 
         avg_margin = np.full(len(valid), fit["point_spread"].mean())
         avg_total = np.full(len(valid), fit["total_points"].mean())
         average_scores = _scores(valid, avg_margin, avg_total)
-        average_scores["season"] = validation_season
+        average_scores.update(season=validation_season, games=int(len(valid)))
         baseline_average_rows.append(average_scores)
 
         medians = fit[FEATURE_COLUMNS].median().fillna(0.0)
@@ -107,32 +107,26 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         home = (form["home_pregame_points_for"] + form["away_pregame_points_against"]) / 2
         away = (form["away_pregame_points_for"] + form["home_pregame_points_against"]) / 2
         team_scores = _scores(valid, (home - away).to_numpy(), (home + away).to_numpy())
-        team_scores["season"] = validation_season
+        team_scores.update(season=validation_season, games=int(len(valid)))
         baseline_team_rows.append(team_scores)
 
     if not season_rows:
         raise ValueError("Unable to form any walk-forward validation folds.")
 
     def weighted_average(rows: list[dict], field: str) -> float:
-        if field == "winner_accuracy":
-            return float(np.average([row[field] for row in rows], weights=[row["games"] for row in rows]))
         return float(np.average([row[field] for row in rows], weights=[row["games"] for row in rows]))
 
-    # The latest fold remains the primary legacy fields for the Streamlit UI.
     latest = season_rows[-1]
-    baselines = {}
-    baselines["Training-set average"] = {key: weighted_average(baseline_average_rows, key) for key in ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")}
-    baselines["Team form"] = {key: weighted_average(baseline_team_rows, key) for key in ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")}
-
+    baselines = {
+        "Training-set average": {key: weighted_average(baseline_average_rows, key) for key in score_keys},
+        "Team form": {key: weighted_average(baseline_team_rows, key) for key in score_keys},
+    }
     return {
         "validation_season": latest["season"],
         "games": latest["games"],
-        "spread_mae": latest["spread_mae"],
-        "spread_rmse": latest["spread_rmse"],
-        "total_mae": latest["total_mae"],
-        "total_rmse": latest["total_rmse"],
+        **{key: latest[key] for key in score_keys if key != "winner_accuracy"},
         "winner_accuracy": latest["winner_accuracy"],
         "walk_forward": season_rows,
-        "walk_forward_average": {key: weighted_average(season_rows, key) for key in ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")},
+        "walk_forward_average": {key: weighted_average(season_rows, key) for key in score_keys},
         "baselines": baselines,
     }
