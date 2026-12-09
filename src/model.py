@@ -9,7 +9,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 
-from src.features import FEATURE_COLUMNS
+from .features import FEATURE_COLUMNS
 
 TARGETS = {"spread": "point_spread", "total": "total_points"}
 
@@ -29,10 +29,11 @@ class Predictor:
         total = self.total_model.predict(x)
         result = pd.DataFrame(index=games.index)
         result["predicted_home_margin"] = spread
-        # Sportsbook spread convention: negative means the home team is favored.
         result["projected_home_spread"] = -spread
         result["projected_total"] = total
-        result["predicted_winner"] = np.where(spread > 0, "Home", np.where(spread < 0, "Away", "Pick'em"))
+        result["predicted_winner"] = np.where(
+            spread > 0, "Home", np.where(spread < 0, "Away", "Pick'em")
+        )
         result["projected_home_score"] = (total + spread) / 2
         result["projected_away_score"] = (total - spread) / 2
         return result
@@ -41,7 +42,12 @@ class Predictor:
 def _regressor() -> object:
     return make_pipeline(
         SimpleImputer(strategy="median", add_indicator=True),
-        HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23),
+        HistGradientBoostingRegressor(
+            max_iter=150,
+            learning_rate=0.06,
+            l2_regularization=1.0,
+            random_state=23,
+        ),
     )
 
 
