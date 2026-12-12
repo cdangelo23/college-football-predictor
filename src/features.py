@@ -15,10 +15,15 @@ FEATURE_COLUMNS = [
     "away_pregame_win_rate",
     "away_pregame_margin",
 ]
+SPREAD_ONLY_FEATURE_COLUMNS = [
+    "home_team_home_advantage",
+    "away_team_home_advantage",
+]
+SPREAD_FEATURE_COLUMNS = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
 
 
 def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
-    """Build chronological, pregame-only team-form features."""
+    """Build chronological, pregame-only team form and home-advantage features."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
     missing = required - set(games.columns)
     if missing:
@@ -27,14 +32,12 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Games must include homePoints and awayPoints")
 
     frame = games.copy().reset_index(drop=True)
-    # Avoid leading underscores: pandas renames those in itertuples().
     frame["home_points_numeric"] = pd.to_numeric(frame["homePoints"], errors="coerce")
     frame["away_points_numeric"] = pd.to_numeric(frame["awayPoints"], errors="coerce")
     date_col = "start_date" if "start_date" in frame.columns else "startDate"
     frame["_kickoff"] = (
         pd.to_datetime(frame[date_col], utc=True, errors="coerce")
-        if date_col in frame.columns
-        else pd.NaT
+        if date_col in frame.columns else pd.NaT
     )
     frame["_original_order"] = range(len(frame))
     frame = frame.sort_values(
@@ -42,9 +45,9 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
     ).reset_index(drop=True)
     frame["_date_key"] = frame["_kickoff"].dt.strftime("%Y-%m-%d").fillna("unknown")
 
-    history: dict[tuple[Any, str], list[tuple[float, float, float]]] = defaultdict(list)
+    # PF, PA, win flag, team-perspective margin; home and away margins separately.
+    history: dict[tuple[Any, str], list[tuple[float, float, float, float, float | None]]] = defaultdict(list)
     feature_records: dict[Any, dict[str, float]] = {}
-
     groups = frame.groupby(["season", "week", "_date_key"], sort=False, dropna=False)
     for (season, _week, _date), day in groups:
         pending_updates = []
@@ -59,38 +62,48 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
                     record[prefix + "points_against"] = sum(x[1] for x in team_history) / len(team_history)
                     record[prefix + "win_rate"] = sum(x[2] for x in team_history) / len(team_history)
                     record[prefix + "margin"] = record[prefix + "points_for"] - record[prefix + "points_against"]
+                    home_margins = [x[3] for x in team_history if x[4] is not None]
+                    away_margins = [x[3] for x in team_history if x[4] is None]
+                    record[f"{side}_team_home_advantage"] = (
+                        sum(home_margins) / len(home_margins) - sum(away_margins) / len(away_margins)
+                        if home_margins and away_margins else float("nan")
+                    )
                 else:
                     for suffix in ("points_for", "points_against", "win_rate", "margin"):
                         record[prefix + suffix] = float("nan")
+                    record[f"{side}_team_home_advantage"] = float("nan")
 
             feature_records[row.id] = record
-            home_points = row.home_points_numeric
-            away_points = row.away_points_numeric
+            home_points, away_points = row.home_points_numeric, row.away_points_numeric
             if pd.notna(home_points) and pd.notna(away_points):
                 margin = float(home_points - away_points)
-                home_team = str(row.home_team_key)
-                away_team = str(row.away_team_key)
+                home_team, away_team = str(row.home_team_key), str(row.away_team_key)
                 pending_updates.extend([
-                    (season, home_team, float(home_points), float(away_points), float(margin > 0)),
-                    (season, away_team, float(away_points), float(home_points), float(margin < 0)),
+                    (season, home_team, float(home_points), float(away_points), float(margin > 0), margin, margin),
+                    (season, away_team, float(away_points), float(home_points), float(margin < 0), -margin, None),
                 ])
+        # Same-day games do not inform one another.
+        for season_key, team, scored, allowed, won, team_margin, home_margin in pending_updates:
+            history[(season_key, team)].append((scored, allowed, won, team_margin, home_margin))
 
-        # Apply results only after every game in this group got pregame features.
-        for season_key, team, scored, allowed, won in pending_updates:
-            history[(season_key, team)].append((scored, allowed, won))
-
-    mapped_features = {
-        column: {game_id: values[column] for game_id, values in feature_records.items()}
-        for column in FEATURE_COLUMNS
-    }
-    for column in FEATURE_COLUMNS:
-        frame[column] = frame["id"].map(mapped_features[column])
+    all_features = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
+    mapped = {column: {game_id: values[column] for game_id, values in feature_records.items()} for column in all_features}
+    for column in all_features:
+        frame[column] = frame["id"].map(mapped[column])
 
     has_result = frame["home_points_numeric"].notna() & frame["away_points_numeric"].notna()
     frame["home_win"] = (frame["home_points_numeric"] > frame["away_points_numeric"]).where(has_result)
     frame["point_spread"] = (frame["home_points_numeric"] - frame["away_points_numeric"]).where(has_result)
     frame["total_points"] = (frame["home_points_numeric"] + frame["away_points_numeric"]).where(has_result)
-    return frame.drop(
-        columns=["home_points_numeric", "away_points_numeric", "_kickoff", "_date_key", "_original_order"],
-        errors="ignore",
-    )
+    return frame.drop(columns=["home_points_numeric", "away_points_numeric", "_kickoff", "_date_key", "_original_order"], errors="ignore")
+
+
+def build_frozen_postseason_features(regular_games: pd.DataFrame, postseason_games: pd.DataFrame) -> pd.DataFrame:
+    """Feature postseason games from regular-season history only; postseason scores never update form."""
+    schedule = postseason_games.copy()
+    schedule["homePoints"] = pd.NA
+    schedule["awayPoints"] = pd.NA
+    combined = pd.concat([regular_games, schedule], ignore_index=True, sort=False)
+    featured = build_matchup_features(combined)
+    postseason_ids = set(postseason_games["id"])
+    return featured[featured["id"].isin(postseason_ids)].copy()

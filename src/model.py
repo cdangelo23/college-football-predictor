@@ -9,7 +9,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 
-from .features import FEATURE_COLUMNS
+from .features import FEATURE_COLUMNS, SPREAD_FEATURE_COLUMNS
 
 TARGETS = {"spread": "point_spread", "total": "total_points"}
 SCORE_KEYS = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
@@ -19,15 +19,15 @@ SCORE_KEYS = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_ac
 class Predictor:
     spread_model: object
     total_model: object
-    feature_columns: list[str]
+    spread_feature_columns: list[str]
+    total_feature_columns: list[str]
 
     def predict(self, games: pd.DataFrame) -> pd.DataFrame:
-        missing = set(self.feature_columns) - set(games.columns)
+        missing = (set(self.spread_feature_columns) | set(self.total_feature_columns)) - set(games.columns)
         if missing:
             raise ValueError(f"Missing model features: {sorted(missing)}")
-        x = games[self.feature_columns]
-        spread = self.spread_model.predict(x)
-        total = self.total_model.predict(x)
+        spread = self.spread_model.predict(games[self.spread_feature_columns])
+        total = self.total_model.predict(games[self.total_feature_columns])
         result = pd.DataFrame(index=games.index)
         result["predicted_home_margin"] = spread
         result["projected_home_spread"] = -spread
@@ -39,24 +39,21 @@ class Predictor:
 
 
 def _regressor() -> object:
-    return make_pipeline(
-        SimpleImputer(strategy="median", add_indicator=True),
-        HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23),
-    )
+    return make_pipeline(SimpleImputer(strategy="median", add_indicator=True), HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23))
 
 
 def train_predictor(training_games: pd.DataFrame) -> Predictor:
-    required = set(FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
+    required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
     if missing:
         raise ValueError(f"Training data missing columns: {sorted(missing)}")
     data = training_games.dropna(subset=list(TARGETS.values())).copy()
     if data.empty:
         raise ValueError("No completed training games with targets are available.")
-    x = data[FEATURE_COLUMNS]
     return Predictor(
-        _regressor().fit(x, data[TARGETS["spread"]]),
-        _regressor().fit(x, data[TARGETS["total"]]),
+        _regressor().fit(data[SPREAD_FEATURE_COLUMNS], data[TARGETS["spread"]]),
+        _regressor().fit(data[FEATURE_COLUMNS], data[TARGETS["total"]]),
+        SPREAD_FEATURE_COLUMNS,
         FEATURE_COLUMNS,
     )
 
@@ -78,34 +75,26 @@ def _weighted_average(rows: list[dict], field: str) -> float:
 
 
 def chronological_validation(training_games: pd.DataFrame) -> dict:
-    """Walk forward through seasons and compare with simple non-Elo baselines."""
+    """Walk forward through completed training seasons."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()
     seasons = sorted(pd.to_numeric(completed["season"], errors="coerce").dropna().astype(int).unique())
     if len(seasons) < 3:
         raise ValueError("At least three completed seasons are needed for walk-forward validation.")
-
-    season_rows = []
-    baseline_average_rows = []
-    baseline_team_rows = []
-
+    season_rows, baseline_average_rows, baseline_team_rows = [], [], []
     for validation_season in seasons[1:]:
         fit = completed[completed["season"] < validation_season]
         valid = completed[completed["season"] == validation_season]
         if fit.empty or valid.empty:
             continue
-
-        model = train_predictor(fit)
-        predictions = model.predict(valid)
+        predictions = train_predictor(fit).predict(valid)
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
         model_scores.update(season=validation_season, games=int(len(valid)))
         season_rows.append(model_scores)
-
         avg_margin = np.full(len(valid), fit["point_spread"].mean())
         avg_total = np.full(len(valid), fit["total_points"].mean())
         average_scores = _scores(valid, avg_margin, avg_total)
         average_scores.update(season=validation_season, games=int(len(valid)))
         baseline_average_rows.append(average_scores)
-
         medians = fit[FEATURE_COLUMNS].median().fillna(0.0)
         form = valid[FEATURE_COLUMNS].fillna(medians)
         home = (form["home_pregame_points_for"] + form["away_pregame_points_against"]) / 2
@@ -113,20 +102,27 @@ def chronological_validation(training_games: pd.DataFrame) -> dict:
         team_scores = _scores(valid, (home - away).to_numpy(), (home + away).to_numpy())
         team_scores.update(season=validation_season, games=int(len(valid)))
         baseline_team_rows.append(team_scores)
-
     if not season_rows:
         raise ValueError("Unable to form any walk-forward validation folds.")
-
     latest = season_rows[-1]
     baselines = {
         "Training-set average": {key: _weighted_average(baseline_average_rows, key) for key in SCORE_KEYS},
         "Team form": {key: _weighted_average(baseline_team_rows, key) for key in SCORE_KEYS},
     }
     return {
-        "validation_season": latest["season"],
-        "games": latest["games"],
-        **{key: latest[key] for key in SCORE_KEYS},
-        "walk_forward": season_rows,
+        "validation_season": latest["season"], "games": latest["games"],
+        **{key: latest[key] for key in SCORE_KEYS}, "walk_forward": season_rows,
         "walk_forward_average": {key: _weighted_average(season_rows, key) for key in SCORE_KEYS},
         "baselines": baselines,
     }
+
+
+def evaluate_holdout(predictor: Predictor, holdout: pd.DataFrame) -> tuple[pd.DataFrame, dict | None]:
+    """Predict holdout rows and score only completed games."""
+    predictions = predictor.predict(holdout)
+    results = pd.concat([holdout, predictions], axis=1)
+    completed = results.dropna(subset=["point_spread", "total_points"])
+    metrics = _scores(completed, completed["predicted_home_margin"].to_numpy(), completed["projected_total"].to_numpy()) if not completed.empty else None
+    if metrics is not None:
+        metrics["games"] = int(len(completed))
+    return results, metrics
