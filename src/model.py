@@ -42,7 +42,7 @@ def _regressor() -> object:
     return make_pipeline(SimpleImputer(strategy="median", add_indicator=True), HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23))
 
 
-def train_predictor(training_games: pd.DataFrame, *, neutral_site_aware: bool = True) -> Predictor:
+def train_predictor(training_games: pd.DataFrame, *, include_neutral_site_feature: bool = True) -> Predictor:
     required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
     if missing:
@@ -52,7 +52,7 @@ def train_predictor(training_games: pd.DataFrame, *, neutral_site_aware: bool = 
         raise ValueError("No completed training games with targets are available.")
     spread_features = (
         SPREAD_FEATURE_COLUMNS
-        if neutral_site_aware
+        if include_neutral_site_feature
         else [column for column in SPREAD_FEATURE_COLUMNS if column != "neutral_site"]
     )
     return Predictor(
@@ -79,7 +79,11 @@ def _weighted_average(rows: list[dict], field: str) -> float:
     return float(np.average([row[field] for row in rows], weights=[row["games"] for row in rows]))
 
 
-def chronological_validation(training_games: pd.DataFrame, *, neutral_site_aware: bool = True) -> dict:
+def chronological_validation(
+    training_games: pd.DataFrame,
+    *,
+    include_neutral_site_feature: bool = True,
+) -> dict:
     """Walk forward through completed training seasons."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()
     seasons = sorted(pd.to_numeric(completed["season"], errors="coerce").dropna().astype(int).unique())
@@ -91,7 +95,10 @@ def chronological_validation(training_games: pd.DataFrame, *, neutral_site_aware
         valid = completed[completed["season"] == validation_season]
         if fit.empty or valid.empty:
             continue
-        predictions = train_predictor(fit, neutral_site_aware=neutral_site_aware).predict(valid)
+        predictions = train_predictor(
+            fit,
+            include_neutral_site_feature=include_neutral_site_feature,
+        ).predict(valid)
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
         model_scores.update(season=validation_season, games=int(len(valid)))
         season_rows.append(model_scores)

@@ -162,76 +162,73 @@ try:
                 st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
 
     with tab_spread_experiment:
-        st.subheader("Neutral-site feature: walk-forward comparison")
+        st.subheader("Neutral-site ablation: walk-forward comparison")
         st.caption(
-            "Compares the previous model with the neutral-aware spread model on identical folds. "
-            "2020 is the initial training season; scored folds are 2021–2025. 2026 is excluded."
+            "Compare the previous model, each neutral-site change independently, and both together. "
+            "All use the same folds: 2020 is initial training; scored folds are 2021–2025. 2026 is excluded."
         )
-        if st.button("Calculate 2020–2025 walk-forward MAE", key="calculate_neutral_site_mae"):
+        if st.button("Calculate ablation MAE", key="calculate_neutral_site_mae"):
             try:
-                previous_features = build_matchup_features(historical_raw, neutral_site_aware=False)
-                previous_metrics = chronological_validation(previous_features, neutral_site_aware=False)
-                neutral_metrics = chronological_validation(historical, neutral_site_aware=True)
-                previous_seasons = pd.DataFrame(previous_metrics["walk_forward"]).add_prefix("previous_")
-                neutral_seasons = pd.DataFrame(neutral_metrics["walk_forward"]).add_prefix("neutral_")
-                season_comparison = previous_seasons.merge(
-                    neutral_seasons,
-                    left_on="previous_season",
-                    right_on="neutral_season",
-                    validate="one_to_one",
-                )
-                season_comparison["spread_mae_change"] = (
-                    season_comparison["neutral_spread_mae"] - season_comparison["previous_spread_mae"]
-                )
-                season_comparison["total_mae_change"] = (
-                    season_comparison["neutral_total_mae"] - season_comparison["previous_total_mae"]
-                )
-                st.session_state["neutral_site_mae_comparison"] = {
-                    "seasons": season_comparison,
-                    "previous": previous_metrics["walk_forward_average"],
-                    "neutral": neutral_metrics["walk_forward_average"],
+                variants = [
+                    ("Previous model", False, False),
+                    ("Neutral-site indicator only", True, False),
+                    ("Home-advantage exclusion only", False, True),
+                    ("Both changes", True, True),
+                ]
+                feature_sets = {
+                    False: build_matchup_features(
+                        historical_raw,
+                        exclude_neutral_from_home_advantage=False,
+                    ),
+                    True: historical,
+                }
+                variant_metrics = {}
+                for label, include_indicator, exclude_neutral_games in variants:
+                    variant_metrics[label] = chronological_validation(
+                        feature_sets[exclude_neutral_games],
+                        include_neutral_site_feature=include_indicator,
+                    )
+
+                season_rows = []
+                for index, base_row in enumerate(variant_metrics["Previous model"]["walk_forward"]):
+                    season_row = {"Season": base_row["season"], "Games": base_row["games"]}
+                    for label, _, _ in variants:
+                        fold = variant_metrics[label]["walk_forward"][index]
+                        season_row[f"{label} spread MAE"] = fold["spread_mae"]
+                    season_row["Previous total MAE"] = base_row["total_mae"]
+                    season_row["Both changes total MAE"] = variant_metrics["Both changes"]["walk_forward"][index]["total_mae"]
+                    season_rows.append(season_row)
+
+                st.session_state["neutral_site_ablation"] = {
+                    "seasons": pd.DataFrame(season_rows),
+                    "averages": {
+                        label: metrics["walk_forward_average"]
+                        for label, metrics in variant_metrics.items()
+                    },
                 }
             except ValueError as exc:
                 st.error(str(exc))
 
-        comparison = st.session_state.get("neutral_site_mae_comparison")
-        if comparison:
-            previous_average = comparison["previous"]
-            neutral_average = comparison["neutral"]
-            spread_change = neutral_average["spread_mae"] - previous_average["spread_mae"]
-            total_change = neutral_average["total_mae"] - previous_average["total_mae"]
+        ablation = st.session_state.get("neutral_site_ablation")
+        if ablation:
+            averages = ablation["averages"]
             metric_cols = st.columns(4)
-            metric_cols[0].metric("Previous spread MAE", f"{previous_average['spread_mae']:.2f} pts")
-            metric_cols[1].metric(
-                "Neutral-aware spread MAE",
-                f"{neutral_average['spread_mae']:.2f} pts",
-                f"{spread_change:+.2f} pts",
-                delta_color="inverse",
+            for column, (label, average) in zip(metric_cols, averages.items()):
+                baseline = averages["Previous model"]["spread_mae"]
+                delta = average["spread_mae"] - baseline
+                column.metric(
+                    label,
+                    f"{average['spread_mae']:.2f} pts",
+                    f"{delta:+.2f} pts" if label != "Previous model" else None,
+                    delta_color="inverse",
+                )
+            st.dataframe(ablation["seasons"].round(2), width="stretch", hide_index=True)
+            baseline_total = averages["Previous model"]["total_mae"]
+            combined_total = averages["Both changes"]["total_mae"]
+            st.caption(
+                f"Total MAE control (previous vs both changes): {baseline_total:.2f} vs "
+                f"{combined_total:.2f} pts. Negative spread MAE change means improvement."
             )
-            metric_cols[2].metric("Previous total MAE", f"{previous_average['total_mae']:.2f} pts")
-            metric_cols[3].metric(
-                "Neutral-aware total MAE",
-                f"{neutral_average['total_mae']:.2f} pts",
-                f"{total_change:+.2f} pts",
-                delta_color="inverse",
-            )
-            table = comparison["seasons"].rename(columns={
-                "previous_season": "Season",
-                "previous_games": "Games",
-                "previous_spread_mae": "Previous spread MAE",
-                "neutral_spread_mae": "Neutral-aware spread MAE",
-                "spread_mae_change": "Spread MAE change",
-                "previous_total_mae": "Previous total MAE",
-                "neutral_total_mae": "Neutral-aware total MAE",
-                "total_mae_change": "Total MAE change",
-            })
-            columns = [
-                "Season", "Games", "Previous spread MAE", "Neutral-aware spread MAE",
-                "Spread MAE change", "Previous total MAE", "Neutral-aware total MAE",
-                "Total MAE change",
-            ]
-            st.dataframe(table[columns].round(2), width="stretch", hide_index=True)
-            st.caption("Negative MAE change means the neutral-aware model improved. A positive change means it performed worse.")
 
     with tab_postseason:
         results = st.session_state.get("postseason_results")
