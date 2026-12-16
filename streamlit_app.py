@@ -225,12 +225,22 @@ try:
         if st.button("Calculate 2026 regular-season predictions", key="calculate_2026_regular_review"):
             st.session_state.pop("market_line_comparison", None)
             try:
-                with st.spinner("Training on 2020–2025 and evaluating 2026 regular-season games..."):
+                with st.spinner(
+                    "Training both models on 2020–2025 and evaluating 2026 regular-season games..."
+                ):
                     completed_historical = historical.dropna(subset=["point_spread", "total_points"])
                     if completed_historical.empty:
                         raise ValueError("No completed 2020–2025 games are available for model training.")
                     predictor = train_predictor(completed_historical)
                     results, metrics = evaluate_holdout(predictor, regular_2026)
+                    prior_season_predictor = train_predictor(
+                        completed_historical,
+                        include_prior_season_features=True,
+                    )
+                    _, prior_season_metrics = evaluate_holdout(
+                        prior_season_predictor,
+                        regular_2026,
+                    )
                     results["actual_home_score"] = pd.to_numeric(results["homePoints"], errors="coerce")
                     results["actual_away_score"] = pd.to_numeric(results["awayPoints"], errors="coerce")
                     results["home_score_error"] = results["projected_home_score"] - results["actual_home_score"]
@@ -257,6 +267,7 @@ try:
                     st.session_state["regular_season_review"] = {
                         "results": results,
                         "metrics": metrics,
+                        "prior_season_metrics": prior_season_metrics,
                         "weekly": weekly,
                         "training_games": len(completed_historical),
                     }
@@ -300,6 +311,30 @@ try:
             b.metric("Spread MAE", f"{score['spread_mae']:.2f} pts")
             c.metric("Total MAE", f"{score['total_mae']:.2f} pts")
             d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
+            prior_score = regular_review["prior_season_metrics"]
+            if prior_score:
+                st.subheader("2026 holdout: current model vs prior-season experiment")
+                st.dataframe(pd.DataFrame([
+                    {
+                        "model": "Current model",
+                        "games": score["games"],
+                        "spread_mae": f"{score['spread_mae']:.2f}",
+                        "total_mae": f"{score['total_mae']:.2f}",
+                        "winner_accuracy": f"{score['winner_accuracy']:.1%}",
+                    },
+                    {
+                        "model": "Prior-season experiment",
+                        "games": prior_score["games"],
+                        "spread_mae": f"{prior_score['spread_mae']:.2f}",
+                        "total_mae": f"{prior_score['total_mae']:.2f}",
+                        "winner_accuracy": f"{prior_score['winner_accuracy']:.1%}",
+                    },
+                ]), width="stretch", hide_index=True)
+                st.caption(
+                    "Both models use game-result features only, trained on completed 2020–2025 games. "
+                    "This 2026 comparison is exploratory because the experiment was proposed after reviewing "
+                    "the baseline's 2026 results; a future season is the cleaner final test."
+                )
             st.dataframe(regular_review["weekly"].round(2), width="stretch", hide_index=True)
 
         results = regular_review["results"]
