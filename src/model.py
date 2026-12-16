@@ -9,7 +9,12 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 
-from .features import FEATURE_COLUMNS, OPPONENT_ADJUSTED_FEATURE_COLUMNS, SPREAD_FEATURE_COLUMNS
+from .features import (
+    FEATURE_COLUMNS,
+    OPPONENT_ADJUSTED_FEATURE_COLUMNS,
+    PRIOR_SEASON_FEATURE_COLUMNS,
+    SPREAD_FEATURE_COLUMNS,
+)
 
 TARGETS = {"spread": "point_spread", "total": "total_points"}
 SCORE_KEYS = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
@@ -47,6 +52,7 @@ def train_predictor(
     *,
     include_neutral_site_feature: bool = False,
     include_opponent_adjusted_features: bool = False,
+    include_prior_season_features: bool = False,
 ) -> Predictor:
     required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
@@ -61,11 +67,22 @@ def train_predictor(
     if not include_opponent_adjusted_features:
         excluded_features.update(OPPONENT_ADJUSTED_FEATURE_COLUMNS)
     spread_features = [column for column in SPREAD_FEATURE_COLUMNS if column not in excluded_features]
+    total_features = FEATURE_COLUMNS.copy()
+    if include_prior_season_features:
+        missing_prior_features = set(PRIOR_SEASON_FEATURE_COLUMNS) - set(data.columns)
+        if missing_prior_features:
+            raise ValueError(f"Training data missing prior-season features: {sorted(missing_prior_features)}")
+        observed_prior_features = [
+            column for column in PRIOR_SEASON_FEATURE_COLUMNS
+            if data[column].notna().any()
+        ]
+        spread_features.extend(observed_prior_features)
+        total_features.extend(observed_prior_features)
     return Predictor(
         _regressor().fit(data[spread_features], data[TARGETS["spread"]]),
-        _regressor().fit(data[FEATURE_COLUMNS], data[TARGETS["total"]]),
+        _regressor().fit(data[total_features], data[TARGETS["total"]]),
         spread_features,
-        FEATURE_COLUMNS,
+        total_features,
     )
 
 
@@ -96,7 +113,8 @@ def chronological_validation(
     seasons = sorted(pd.to_numeric(completed["season"], errors="coerce").dropna().astype(int).unique())
     if len(seasons) < 3:
         raise ValueError("At least three completed seasons are needed for walk-forward validation.")
-    season_rows, baseline_average_rows, baseline_team_rows = [], [], []
+    season_rows, prior_season_rows = [], []
+    baseline_average_rows, baseline_team_rows = [], []
     for validation_season in seasons[1:]:
         fit = completed[completed["season"] < validation_season]
         valid = completed[completed["season"] == validation_season]
@@ -110,6 +128,19 @@ def chronological_validation(
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
         model_scores.update(season=validation_season, games=int(len(valid)))
         season_rows.append(model_scores)
+        prior_predictions = train_predictor(
+            fit,
+            include_neutral_site_feature=include_neutral_site_feature,
+            include_opponent_adjusted_features=include_opponent_adjusted_features,
+            include_prior_season_features=True,
+        ).predict(valid)
+        prior_scores = _scores(
+            valid,
+            prior_predictions["predicted_home_margin"].to_numpy(),
+            prior_predictions["projected_total"].to_numpy(),
+        )
+        prior_scores.update(season=validation_season, games=int(len(valid)))
+        prior_season_rows.append(prior_scores)
         avg_margin = np.full(len(valid), fit["point_spread"].mean())
         avg_total = np.full(len(valid), fit["total_points"].mean())
         average_scores = _scores(valid, avg_margin, avg_total)
@@ -125,6 +156,7 @@ def chronological_validation(
     if not season_rows:
         raise ValueError("Unable to form any walk-forward validation folds.")
     latest = season_rows[-1]
+    prior_latest = prior_season_rows[-1]
     baselines = {
         "Training-set average": {key: _weighted_average(baseline_average_rows, key) for key in SCORE_KEYS},
         "Team form": {key: _weighted_average(baseline_team_rows, key) for key in SCORE_KEYS},
@@ -133,6 +165,15 @@ def chronological_validation(
         "validation_season": latest["season"], "games": latest["games"],
         **{key: latest[key] for key in SCORE_KEYS}, "walk_forward": season_rows,
         "walk_forward_average": {key: _weighted_average(season_rows, key) for key in SCORE_KEYS},
+        "prior_season_latest": {
+            "season": prior_latest["season"],
+            "games": prior_latest["games"],
+            **{key: prior_latest[key] for key in SCORE_KEYS},
+        },
+        "prior_season_walk_forward": prior_season_rows,
+        "prior_season_walk_forward_average": {
+            key: _weighted_average(prior_season_rows, key) for key in SCORE_KEYS
+        },
         "baselines": baselines,
     }
 

@@ -111,9 +111,23 @@ try:
         historical_raw, regular_2026_raw, postseason_raw = build_postseason_dataset()
         team_assets = fetch_team_assets(get_cfbd_api_key())
 
-    historical = build_matchup_features(historical_raw)
-    regular_2026 = build_matchup_features(regular_2026_raw)
-    postseason = build_frozen_postseason_features(regular_2026_raw, postseason_raw) if not postseason_raw.empty else postseason_raw.copy()
+    all_regular_features = build_matchup_features(
+        pd.concat([historical_raw, regular_2026_raw], ignore_index=True, sort=False)
+    )
+    historical = all_regular_features[
+        all_regular_features["season"].isin(historical_raw["season"].unique())
+    ].copy()
+    regular_2026 = all_regular_features[
+        all_regular_features["season"].isin(regular_2026_raw["season"].unique())
+    ].copy()
+    postseason = (
+        build_frozen_postseason_features(
+            regular_2026_raw,
+            postseason_raw,
+            prior_seasons=historical_raw,
+        )
+        if not postseason_raw.empty else postseason_raw.copy()
+    )
     historical_summary = summarize_dataset(historical_raw)
     regular_summary = summarize_dataset(regular_2026_raw)
     postseason_summary = summarize_dataset(postseason_raw)
@@ -164,9 +178,39 @@ try:
             a.metric("Spread MAE", f"{metrics['spread_mae']:.1f} pts")
             b.metric("Total MAE", f"{metrics['total_mae']:.1f} pts")
             c.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption("Historical validation uses the production baseline; 2026 postseason results are evaluated separately.")
+            st.caption(
+                "The candidate adds only each team's prior-season results; sportsbook lines are not model inputs. "
+                "The production predictor remains unchanged until the walk-forward results justify a change."
+            )
             with st.expander("View season-by-season validation"):
-                st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
+                comparison_rows = []
+                for label, key in (
+                    ("Current model", "walk_forward"),
+                    ("Prior-season experiment", "prior_season_walk_forward"),
+                ):
+                    for row in metrics[key]:
+                        comparison_rows.append({
+                            "model": label,
+                            "season": row["season"],
+                            "games": row["games"],
+                            "spread_mae": row["spread_mae"],
+                            "total_mae": row["total_mae"],
+                            "winner_accuracy": row["winner_accuracy"],
+                        })
+                    average = metrics[
+                        "walk_forward_average"
+                        if key == "walk_forward"
+                        else "prior_season_walk_forward_average"
+                    ]
+                    comparison_rows.append({
+                        "model": f"{label} (all folds)",
+                        "season": "weighted average",
+                        "games": sum(row["games"] for row in metrics[key]),
+                        "spread_mae": average["spread_mae"],
+                        "total_mae": average["total_mae"],
+                        "winner_accuracy": average["winner_accuracy"],
+                    })
+                st.dataframe(pd.DataFrame(comparison_rows), width="stretch", hide_index=True)
 
     with tab_regular_review:
         st.subheader("2026 regular-season predictions vs actual scores")

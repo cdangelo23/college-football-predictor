@@ -15,6 +15,16 @@ FEATURE_COLUMNS = [
     "away_pregame_win_rate",
     "away_pregame_margin",
 ]
+PRIOR_SEASON_FEATURE_COLUMNS = [
+    "home_prior_points_for",
+    "home_prior_points_against",
+    "home_prior_win_rate",
+    "home_prior_margin",
+    "away_prior_points_for",
+    "away_prior_points_against",
+    "away_prior_win_rate",
+    "away_prior_margin",
+]
 SPREAD_ONLY_FEATURE_COLUMNS = [
     "home_team_home_advantage",
     "away_team_home_advantage",
@@ -45,7 +55,7 @@ def build_matchup_features(
     *,
     exclude_neutral_from_home_advantage: bool = False,
 ) -> pd.DataFrame:
-    """Build chronological, pregame-only team form and spread features."""
+    """Build pregame team form plus recency-weighted priors from up to three prior seasons."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
     missing = required - set(games.columns)
     if missing:
@@ -63,6 +73,7 @@ def build_matchup_features(
         pd.to_datetime(frame[date_col], utc=True, errors="coerce")
         if date_col in frame.columns else pd.NaT
     )
+    frame["_season_year"] = pd.to_numeric(frame["season"], errors="coerce")
     frame["_original_order"] = range(len(frame))
     frame = frame.sort_values(
         ["season", "week", "_kickoff", "_original_order"], na_position="last"
@@ -72,6 +83,60 @@ def build_matchup_features(
     # PF, PA, win flag, team-perspective margin, and venue class.
     history: dict[tuple[Any, str], list[tuple[float, float, float, float, str, float]]] = defaultdict(list)
     feature_records: dict[Any, dict[str, float]] = {}
+    prior_history: dict[str, list[tuple[int, float, float, float, float]]] = defaultdict(list)
+    prior_feature_records: dict[Any, dict[str, float]] = {}
+
+    for season_year, season_games in frame.groupby("_season_year", sort=True, dropna=True):
+        year = int(season_year)
+        season_rows = list(season_games.itertuples(index=False))
+        for row in season_rows:
+            record: dict[str, float] = {}
+            for side in ("home", "away"):
+                team_key = getattr(row, f"{side}_team_key")
+                team_history = (
+                    [
+                        entry for entry in prior_history[str(team_key)]
+                        if 0 < year - entry[0] <= 3
+                    ]
+                    if pd.notna(team_key) else []
+                )
+                prefix = f"{side}_prior_"
+                if team_history:
+                    weights = [0.5 ** (year - entry[0] - 1) for entry in team_history]
+                    weight_total = sum(weights)
+                    for offset, suffix in enumerate(
+                        ("points_for", "points_against", "win_rate", "margin"), start=1
+                    ):
+                        record[prefix + suffix] = sum(
+                            entry[offset] * weight
+                            for entry, weight in zip(team_history, weights)
+                        ) / weight_total
+                else:
+                    for suffix in ("points_for", "points_against", "win_rate", "margin"):
+                        record[prefix + suffix] = float("nan")
+            prior_feature_records[row.id] = record
+
+        # A season's results become priors only for later seasons.
+        for row in season_rows:
+            home_points, away_points = row.home_points_numeric, row.away_points_numeric
+            if pd.isna(home_points) or pd.isna(away_points):
+                continue
+            margin = float(home_points - away_points)
+            for team_key, points_for, points_against, won, team_margin in (
+                (
+                    row.home_team_key, float(home_points), float(away_points),
+                    float(margin > 0), margin,
+                ),
+                (
+                    row.away_team_key, float(away_points), float(home_points),
+                    float(margin < 0), -margin,
+                ),
+            ):
+                if pd.notna(team_key):
+                    prior_history[str(team_key)].append(
+                        (year, points_for, points_against, won, team_margin)
+                    )
+
     groups = frame.groupby(["season", "week", "_date_key"], sort=False, dropna=False)
     for (season, _week, _date), day in groups:
         pending_updates = []
@@ -135,20 +200,42 @@ def build_matchup_features(
     mapped = {column: {game_id: values[column] for game_id, values in feature_records.items()} for column in all_features}
     for column in all_features:
         frame[column] = frame["id"].map(mapped[column])
+    prior_mapped = {
+        column: {
+            game_id: values[column]
+            for game_id, values in prior_feature_records.items()
+        }
+        for column in PRIOR_SEASON_FEATURE_COLUMNS
+    }
+    for column in PRIOR_SEASON_FEATURE_COLUMNS:
+        frame[column] = frame["id"].map(prior_mapped[column])
 
     has_result = frame["home_points_numeric"].notna() & frame["away_points_numeric"].notna()
     frame["home_win"] = (frame["home_points_numeric"] > frame["away_points_numeric"]).where(has_result)
     frame["point_spread"] = (frame["home_points_numeric"] - frame["away_points_numeric"]).where(has_result)
     frame["total_points"] = (frame["home_points_numeric"] + frame["away_points_numeric"]).where(has_result)
-    return frame.drop(columns=["home_points_numeric", "away_points_numeric", "_kickoff", "_date_key", "_original_order"], errors="ignore")
+    return frame.drop(
+        columns=[
+            "home_points_numeric", "away_points_numeric", "_kickoff",
+            "_season_year", "_date_key", "_original_order",
+        ],
+        errors="ignore",
+    )
 
 
-def build_frozen_postseason_features(regular_games: pd.DataFrame, postseason_games: pd.DataFrame) -> pd.DataFrame:
-    """Feature postseason games from regular-season history only; postseason scores never update form."""
+def build_frozen_postseason_features(
+    regular_games: pd.DataFrame,
+    postseason_games: pd.DataFrame,
+    prior_seasons: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Use prior- and regular-season history for postseason features; postseason scores never update form."""
     schedule = postseason_games.copy()
     schedule["homePoints"] = pd.NA
     schedule["awayPoints"] = pd.NA
-    combined = pd.concat([regular_games, schedule], ignore_index=True, sort=False)
+    frames = [regular_games, schedule]
+    if prior_seasons is not None and not prior_seasons.empty:
+        frames.insert(0, prior_seasons)
+    combined = pd.concat(frames, ignore_index=True, sort=False)
     featured = build_matchup_features(combined)
     postseason_ids = set(postseason_games["id"])
     return featured[featured["id"].isin(postseason_ids)].copy()

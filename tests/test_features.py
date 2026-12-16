@@ -3,10 +3,79 @@ import unittest
 import pandas as pd
 
 from src.features import build_matchup_features
-from src.model import train_predictor
+from src.model import chronological_validation, train_predictor
 
 
 class NeutralSiteFeatureTests(unittest.TestCase):
+    def test_chronological_validation_reports_prior_season_candidate(self):
+        games = []
+        matchups = [
+            ("Alpha", "Beta"),
+            ("Gamma", "Alpha"),
+            ("Beta", "Delta"),
+            ("Alpha", "Gamma"),
+            ("Delta", "Alpha"),
+            ("Beta", "Gamma"),
+        ]
+        for season in (2023, 2024, 2025):
+            for week, (home, away) in enumerate(matchups, start=1):
+                games.append({
+                    "id": season * 10 + week,
+                    "season": season,
+                    "week": week,
+                    "startDate": f"{season}-09-{week:02d}T12:00:00Z",
+                    "homeTeam": home,
+                    "awayTeam": away,
+                    "home_team_key": home.lower(),
+                    "away_team_key": away.lower(),
+                    "homePoints": 20 + week,
+                    "awayPoints": 17 + (week % 2),
+                    "neutralSite": False,
+                })
+
+        validation = chronological_validation(build_matchup_features(pd.DataFrame(games)))
+
+        self.assertEqual(
+            [row["season"] for row in validation["walk_forward"]],
+            [2024, 2025],
+        )
+        self.assertEqual(
+            [row["season"] for row in validation["prior_season_walk_forward"]],
+            [2024, 2025],
+        )
+        self.assertIn("spread_mae", validation["prior_season_walk_forward_average"])
+
+    def test_prior_season_features_use_only_completed_earlier_seasons(self):
+        games = pd.DataFrame([
+            {
+                "id": 1, "season": 2024, "week": 1,
+                "homeTeam": "Alpha", "awayTeam": "Beta",
+                "home_team_key": "alpha", "away_team_key": "beta",
+                "homePoints": 30, "awayPoints": 10, "neutralSite": False,
+            },
+            {
+                "id": 2, "season": 2025, "week": 1,
+                "homeTeam": "Alpha", "awayTeam": "Gamma",
+                "home_team_key": "alpha", "away_team_key": "gamma",
+                "homePoints": 10, "awayPoints": 20, "neutralSite": False,
+            },
+            {
+                "id": 3, "season": 2026, "week": 1,
+                "homeTeam": "Alpha", "awayTeam": "Delta",
+                "home_team_key": "alpha", "away_team_key": "delta",
+                "homePoints": 50, "awayPoints": 0, "neutralSite": False,
+            },
+        ])
+
+        featured = build_matchup_features(games).set_index("id")
+
+        self.assertTrue(pd.isna(featured.loc[1, "home_prior_margin"]))
+        self.assertEqual(featured.loc[2, "home_prior_margin"], 20)
+        self.assertAlmostEqual(featured.loc[3, "home_prior_points_for"], 50 / 3)
+        self.assertAlmostEqual(featured.loc[3, "home_prior_points_against"], 50 / 3)
+        self.assertAlmostEqual(featured.loc[3, "home_prior_win_rate"], 1 / 3)
+        self.assertAlmostEqual(featured.loc[3, "home_prior_margin"], 0)
+
     def test_neutral_games_are_not_used_for_team_home_advantage(self):
         games = pd.DataFrame([
             {
@@ -108,6 +177,21 @@ class NeutralSiteFeatureTests(unittest.TestCase):
             "home_pregame_opponent_adjusted_margin",
             production_default.spread_feature_columns,
         )
+        prior_season_result = games.iloc[[0]].copy()
+        prior_season_result["id"] = 0
+        prior_season_result["season"] = 2025
+        prior_season_result["homePoints"] = 30
+        prior_season_result["awayPoints"] = 10
+        candidate_games = pd.concat(
+            [prior_season_result, games], ignore_index=True
+        )
+        candidate_featured = build_matchup_features(candidate_games)
+        prior_season_experiment = train_predictor(
+            candidate_featured,
+            include_prior_season_features=True,
+        )
+        self.assertIn("home_prior_margin", prior_season_experiment.spread_feature_columns)
+        self.assertIn("home_prior_points_for", prior_season_experiment.total_feature_columns)
 
     def test_opponent_adjusted_margin_uses_only_pregame_opponent_history(self):
         games = pd.DataFrame([
