@@ -95,6 +95,70 @@ def fetch_postseason_games(season: int, api_key: str) -> pd.DataFrame:
     return games.loc[~conference_title].copy()
 
 
+def normalize_market_lines(rows: list) -> pd.DataFrame:
+    """Create one median market line per CFBD game ID from available providers."""
+    columns = [
+        "id", "market_home_margin", "market_total",
+        "spread_provider_count", "total_provider_count",
+    ]
+
+    def empty_lines() -> pd.DataFrame:
+        empty = pd.DataFrame(columns=columns)
+        empty["id"] = pd.Series(dtype="int64")
+        return empty
+
+    records = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("id") is None:
+            raise RuntimeError("Unexpected CFBD lines response: each game must include an id.")
+        lines = row.get("lines") or []
+        if not isinstance(lines, list):
+            raise RuntimeError(f"Unexpected CFBD lines response for game {row['id']}: lines must be a list.")
+        for line in lines:
+            if not isinstance(line, dict):
+                raise RuntimeError(f"Unexpected CFBD lines response for game {row['id']}: invalid provider line.")
+            provider = str(line.get("provider") or "").strip()
+            if not provider:
+                raise RuntimeError(f"Unexpected CFBD lines response for game {row['id']}: provider is missing.")
+            spread = pd.to_numeric(line.get("spread"), errors="coerce")
+            total = pd.to_numeric(line.get("overUnder"), errors="coerce")
+            records.append({
+                "id": pd.to_numeric(row["id"], errors="coerce"),
+                "provider": provider,
+                # CFBD reports the home team's handicap; negate it for home-margin convention.
+                "market_home_margin": -spread if pd.notna(spread) else float("nan"),
+                "market_total": total,
+            })
+
+    if not records:
+        return empty_lines()
+    provider_lines = pd.DataFrame(records).dropna(subset=["id"])
+    if provider_lines.empty:
+        return empty_lines()
+    per_provider = (
+        provider_lines.groupby(["id", "provider"], as_index=False)
+        .agg(
+            market_home_margin=("market_home_margin", "median"),
+            market_total=("market_total", "median"),
+        )
+    )
+    return (
+        per_provider.groupby("id", as_index=False)
+        .agg(
+            market_home_margin=("market_home_margin", "median"),
+            market_total=("market_total", "median"),
+            spread_provider_count=("market_home_margin", "count"),
+            total_provider_count=("market_total", "count"),
+        )
+    )
+
+
+@st.cache_data(ttl=24 * 60 * 60, show_spinner=False)
+def fetch_market_lines(season: int, api_key: str) -> pd.DataFrame:
+    rows = fetch_json("/lines", {"year": season, "seasonType": "regular"}, api_key)
+    return normalize_market_lines(rows)
+
+
 @st.cache_data(ttl=24 * 60 * 60, show_spinner=False)
 def fetch_team_assets(api_key: str) -> Dict[str, Dict[str, str]]:
     rows = fetch_json("/teams", {}, api_key)

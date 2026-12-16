@@ -146,3 +146,50 @@ def evaluate_holdout(predictor: Predictor, holdout: pd.DataFrame) -> tuple[pd.Da
     if metrics is not None:
         metrics["games"] = int(len(completed))
     return results, metrics
+
+
+def compare_market_lines(
+    results: pd.DataFrame,
+    market_lines: pd.DataFrame,
+) -> tuple[pd.DataFrame, dict]:
+    """Compare model and market MAE on completed games matched by CFBD game ID."""
+    required_results = {
+        "id", "point_spread", "total_points",
+        "predicted_home_margin", "projected_total",
+    }
+    required_lines = {"id", "market_home_margin", "market_total"}
+    missing_results = required_results - set(results.columns)
+    missing_lines = required_lines - set(market_lines.columns)
+    if missing_results or missing_lines:
+        raise ValueError(
+            f"Missing comparison columns: results={sorted(missing_results)}, "
+            f"market_lines={sorted(missing_lines)}"
+        )
+
+    merged = results.merge(
+        market_lines,
+        on="id",
+        how="left",
+        validate="one_to_one",
+    )
+    comparisons = {}
+    for metric, actual, model_prediction, market_prediction in (
+        ("spread", "point_spread", "predicted_home_margin", "market_home_margin"),
+        ("total", "total_points", "projected_total", "market_total"),
+    ):
+        comparable = merged.dropna(
+            subset=[actual, model_prediction, market_prediction]
+        )
+        games = len(comparable)
+        comparisons[metric] = {
+            "games": games,
+            "model_mae": (
+                float((comparable[model_prediction] - comparable[actual]).abs().mean())
+                if games else None
+            ),
+            "market_mae": (
+                float((comparable[market_prediction] - comparable[actual]).abs().mean())
+                if games else None
+            ),
+        }
+    return merged, comparisons

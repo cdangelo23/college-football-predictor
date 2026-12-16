@@ -14,13 +14,19 @@ if str(ROOT) not in sys.path:
 from src.cfbd_data import (  # noqa: E402
     CFBDConfigError,
     build_postseason_dataset,
+    fetch_market_lines,
     fetch_team_assets,
     get_cfbd_api_key,
     normalize_team_name,
     summarize_dataset,
 )
 from src.features import build_frozen_postseason_features, build_matchup_features  # noqa: E402
-from src.model import chronological_validation, evaluate_holdout, train_predictor  # noqa: E402
+from src.model import (  # noqa: E402
+    chronological_validation,
+    compare_market_lines,
+    evaluate_holdout,
+    train_predictor,
+)
 
 st.set_page_config(page_title="College Football Predictor", page_icon="🏈", layout="wide")
 st.markdown("""
@@ -169,6 +175,7 @@ try:
             "before the game; 2026 outcomes are never used to fit the model or the game's own features."
         )
         if st.button("Calculate 2026 regular-season predictions", key="calculate_2026_regular_review"):
+            st.session_state.pop("market_line_comparison", None)
             try:
                 with st.spinner("Training on 2020–2025 and evaluating 2026 regular-season games..."):
                     completed_historical = historical.dropna(subset=["point_spread", "total_points"])
@@ -273,6 +280,73 @@ try:
                 file_name="2026_regular_season_predictions_vs_actuals.csv",
                 mime="text/csv",
             )
+            st.caption(
+                "The CFBD lines feed provides archived bookmaker lines without timestamps. "
+                "This is a median market-line proxy, not a verified closing-line comparison."
+            )
+            if st.button("Compare with CFBD market lines", key="compare_2026_market_lines"):
+                st.session_state.pop("market_line_comparison", None)
+                try:
+                    with st.spinner("Loading archived bookmaker lines and matching games by ID..."):
+                        market_lines = fetch_market_lines(2026, get_cfbd_api_key())
+                        matched, market_metrics = compare_market_lines(
+                            completed_results,
+                            market_lines,
+                        )
+                        st.session_state["market_line_comparison"] = {
+                            "results": matched,
+                            "metrics": market_metrics,
+                        }
+                except (CFBDConfigError, requests.exceptions.RequestException, RuntimeError, ValueError) as exc:
+                    st.error(f"Could not compare market lines: {exc}")
+
+            market_comparison = st.session_state.get("market_line_comparison")
+            if market_comparison:
+                market_metrics = market_comparison["metrics"]
+                spread = market_metrics["spread"]
+                total = market_metrics["total"]
+                st.caption(
+                    f"Line coverage: spread {spread['games']}/{len(completed_results)} games; "
+                    f"total {total['games']}/{len(completed_results)} games."
+                )
+                if spread["games"]:
+                    st.markdown(f"**Spread MAE** ({spread['games']} games)")
+                    model_col, market_col = st.columns(2)
+                    model_col.metric("Model", f"{spread['model_mae']:.2f} pts")
+                    market_col.metric("CFBD median market line", f"{spread['market_mae']:.2f} pts")
+                else:
+                    st.info("No completed games had a matching CFBD spread line.")
+                if total["games"]:
+                    st.markdown(f"**Total MAE** ({total['games']} games)")
+                    model_col, market_col = st.columns(2)
+                    model_col.metric("Model", f"{total['model_mae']:.2f} pts")
+                    market_col.metric("CFBD median market total", f"{total['market_mae']:.2f} pts")
+                else:
+                    st.info("No completed games had a matching CFBD total line.")
+                market_results = market_comparison["results"]
+                market_columns = [
+                    column for column in [
+                        "id", "week", "startDate", "homeTeam", "awayTeam",
+                        "predicted_home_margin", "market_home_margin", "point_spread",
+                        "projected_total", "market_total", "total_points",
+                        "spread_provider_count", "total_provider_count",
+                    ] if column in market_results.columns
+                ]
+                available_market_results = market_results.dropna(
+                    subset=["market_home_margin", "market_total"],
+                    how="all",
+                )
+                st.dataframe(
+                    available_market_results[market_columns].round(2),
+                    width="stretch",
+                    hide_index=True,
+                )
+                st.download_button(
+                    "Download matched market lines (CSV)",
+                    data=available_market_results[market_columns].to_csv(index=False).encode("utf-8"),
+                    file_name="2026_regular_season_market_line_comparison.csv",
+                    mime="text/csv",
+                )
 
 except CFBDConfigError as exc:
     st.error(str(exc))
