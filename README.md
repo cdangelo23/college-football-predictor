@@ -1,6 +1,6 @@
 # College Football Predictor
 
-A Streamlit application for college football matchup prediction. The 2026 postseason model is trained on completed 2026 regular-season games and evaluated on 2026 bowl and CFP games. The production predictor uses current-season team form and recency-weighted results from up to three prior seasons; neutral-site and opponent-adjusted features remain excluded. Postseason scores are never used to fit the model or update pregame features. Conference championship games are excluded from the postseason test set. Player transfer/opt-out adjustments are not included.
+A Streamlit application for college football matchup prediction. The regular-season production predictor uses current-season team form and recency-weighted results from up to three prior seasons. Bowl and CFP predictions temporarily use the original baseline without prior-season features while those features are validated specifically for postseason games. Neutral-site and opponent-adjusted features remain excluded. Postseason scores are never used to fit the model or update pregame features. Conference championship games are excluded from the postseason test set. Player transfer/opt-out adjustments are not included.
 
 ## Run locally
 
@@ -15,7 +15,7 @@ Set `CFBD_API_KEY` as a Streamlit secret or environment variable. Never commit A
 
 ## 2026 postseason test
 
-The app is organized into **Predictions**, **Performance**, and **Data** views. In Predictions, select **Generate bowl & CFP predictions** to fit on completed 2026 regular-season games and view postseason matchups. Filter the schedule by week or team. Postseason results are held out from training and feature generation; prior-season results supply carryover features.
+The app is organized into **Predictions**, **Performance**, and **Data** views. In Predictions, select **Generate bowl & CFP predictions** to fit the temporary baseline on completed 2026 regular-season games and view postseason matchups. Filter the schedule by week or team. Postseason results are held out from training and feature generation; prior-season features are disabled for postseason predictions pending bowl-specific validation.
 
 In Performance, select **Run performance review** to compare the production model with the original baseline on historical walk-forward folds and the 2026 regular-season holdout. The page includes weekly metrics, largest misses, per-game downloads, and the optional archived market-line comparison. The Data view contains coverage summaries, model notes, and the cache refresh action.
 

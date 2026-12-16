@@ -214,6 +214,15 @@ if st.session_state.get("_app_state_version") != APP_STATE_VERSION:
         st.session_state.pop(key, None)
     st.session_state["_app_state_version"] = APP_STATE_VERSION
 
+POSTSEASON_MODEL_VERSION = "original-baseline-v1"
+if st.session_state.get("_postseason_model_version") != POSTSEASON_MODEL_VERSION:
+    for key in (
+        "predictor", "postseason_results", "postseason_metrics",
+        "postseason_training_games",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state["_postseason_model_version"] = POSTSEASON_MODEL_VERSION
+
 try:
     with st.spinner("Loading regular-season and postseason games..."):
         historical_raw, regular_2026_raw, postseason_raw = build_postseason_dataset()
@@ -248,14 +257,20 @@ try:
 
     with tab_predictions:
         st.subheader("2026 postseason")
-        st.caption("Predictions use the production model and pregame team data only.")
+        st.caption(
+            "Temporarily using the original baseline for bowl and CFP predictions "
+            "while prior-season features are validated for postseason games."
+        )
         if not postseason.empty and st.button("Generate bowl & CFP predictions", type="primary"):
             try:
-                with st.spinner("Training the production model and generating postseason predictions..."):
+                with st.spinner("Training the original baseline and generating postseason predictions..."):
                     completed_regular = regular_2026.dropna(subset=["point_spread", "total_points"])
                     if completed_regular.empty:
                         raise ValueError("No completed 2026 regular-season games are available for model training.")
-                    predictor = train_predictor(completed_regular)
+                    predictor = train_predictor(
+                        completed_regular,
+                        include_prior_season_features=False,
+                    )
                     results, metrics = evaluate_holdout(predictor, postseason)
                     st.session_state["predictor"] = predictor
                     st.session_state["postseason_results"] = results
@@ -563,6 +578,7 @@ try:
         with st.expander("Model notes"):
             st.markdown(
                 "- Production uses current-season form and weighted results from up to three prior seasons.\n"
+                "- Bowl and CFP predictions temporarily use the original baseline without prior-season features, pending postseason-specific validation.\n"
                 "- Sportsbook lines are used only for evaluation, never as prediction inputs.\n"
                 "- Postseason outcomes do not update team form or train the postseason model.\n"
                 "- Conference championship games are excluded from the postseason holdout.\n"
