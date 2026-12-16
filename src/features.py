@@ -34,7 +34,7 @@ def _neutral_site_flag(value: object) -> float:
     return float("nan")
 
 
-def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
+def build_matchup_features(games: pd.DataFrame, *, neutral_site_aware: bool = True) -> pd.DataFrame:
     """Build chronological, pregame-only team form and spread features."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
     missing = required - set(games.columns)
@@ -47,7 +47,9 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
     frame["home_points_numeric"] = pd.to_numeric(frame["homePoints"], errors="coerce")
     frame["away_points_numeric"] = pd.to_numeric(frame["awayPoints"], errors="coerce")
     neutral_site = frame.get("neutralSite", pd.Series(pd.NA, index=frame.index))
-    frame["neutral_site"] = neutral_site.map(_neutral_site_flag)
+    frame["neutral_site"] = (
+        neutral_site.map(_neutral_site_flag) if neutral_site_aware else 0.0
+    )
     date_col = "start_date" if "start_date" in frame.columns else "startDate"
     frame["_kickoff"] = (
         pd.to_datetime(frame[date_col], utc=True, errors="coerce")
@@ -92,7 +94,7 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
             if pd.notna(home_points) and pd.notna(away_points):
                 margin = float(home_points - away_points)
                 home_team, away_team = str(row.home_team_key), str(row.away_team_key)
-                neutral_flag = row.neutral_site
+                neutral_flag = row.neutral_site if neutral_site_aware else 0.0
                 home_venue = "neutral" if neutral_flag == 1 else "home" if neutral_flag == 0 else "unknown"
                 away_venue = "neutral" if neutral_flag == 1 else "away" if neutral_flag == 0 else "unknown"
                 pending_updates.extend([

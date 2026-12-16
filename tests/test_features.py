@@ -35,10 +35,12 @@ class NeutralSiteFeatureTests(unittest.TestCase):
         ])
 
         featured = build_matchup_features(games).set_index("id")
+        previous = build_matchup_features(games, neutral_site_aware=False).set_index("id")
 
         self.assertEqual(featured.loc[1, "neutral_site"], 1)
         self.assertEqual(featured.loc[4, "neutral_site"], 0)
         self.assertEqual(featured.loc[4, "home_team_home_advantage"], 8)
+        self.assertEqual(previous.loc[4, "home_team_home_advantage"], 16)
 
 
 if __name__ == "__main__":

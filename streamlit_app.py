@@ -116,7 +116,12 @@ try:
     col2.metric("2026 regular-season training games", f"{regular_summary['completed']:,} completed")
     col3.metric("2026 bowl/CFP holdout games", f"{postseason_summary['games']:,}")
 
-    tab_overview, tab_validation, tab_postseason = st.tabs(["Data overview", "Historical validation", "2026 bowl & CFP test"])
+    tab_overview, tab_validation, tab_postseason, tab_spread_experiment = st.tabs([
+        "Data overview",
+        "Historical validation",
+        "2026 bowl & CFP test",
+        "Spread MAE experiment",
+    ])
     with tab_overview:
         st.info("The postseason predictor is fit on completed 2026 regular-season games. Its input features for every postseason matchup are frozen from 2026 regular-season results only. Bowl/CFP outcomes are excluded from model fitting and feature history.")
         with st.expander("Data coverage", expanded=False):
@@ -155,6 +160,78 @@ try:
             st.caption("Historical 2020–2025 validation is informational; the postseason predictor itself is trained on completed 2026 regular-season games.")
             with st.expander("View season-by-season validation"):
                 st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
+
+    with tab_spread_experiment:
+        st.subheader("Neutral-site feature: walk-forward comparison")
+        st.caption(
+            "Compares the previous model with the neutral-aware spread model on identical folds. "
+            "2020 is the initial training season; scored folds are 2021–2025. 2026 is excluded."
+        )
+        if st.button("Calculate 2020–2025 walk-forward MAE", key="calculate_neutral_site_mae"):
+            try:
+                previous_features = build_matchup_features(historical_raw, neutral_site_aware=False)
+                previous_metrics = chronological_validation(previous_features, neutral_site_aware=False)
+                neutral_metrics = chronological_validation(historical, neutral_site_aware=True)
+                previous_seasons = pd.DataFrame(previous_metrics["walk_forward"]).add_prefix("previous_")
+                neutral_seasons = pd.DataFrame(neutral_metrics["walk_forward"]).add_prefix("neutral_")
+                season_comparison = previous_seasons.merge(
+                    neutral_seasons,
+                    left_on="previous_season",
+                    right_on="neutral_season",
+                    validate="one_to_one",
+                )
+                season_comparison["spread_mae_change"] = (
+                    season_comparison["neutral_spread_mae"] - season_comparison["previous_spread_mae"]
+                )
+                season_comparison["total_mae_change"] = (
+                    season_comparison["neutral_total_mae"] - season_comparison["previous_total_mae"]
+                )
+                st.session_state["neutral_site_mae_comparison"] = {
+                    "seasons": season_comparison,
+                    "previous": previous_metrics["walk_forward_average"],
+                    "neutral": neutral_metrics["walk_forward_average"],
+                }
+            except ValueError as exc:
+                st.error(str(exc))
+
+        comparison = st.session_state.get("neutral_site_mae_comparison")
+        if comparison:
+            previous_average = comparison["previous"]
+            neutral_average = comparison["neutral"]
+            spread_change = neutral_average["spread_mae"] - previous_average["spread_mae"]
+            total_change = neutral_average["total_mae"] - previous_average["total_mae"]
+            metric_cols = st.columns(4)
+            metric_cols[0].metric("Previous spread MAE", f"{previous_average['spread_mae']:.2f} pts")
+            metric_cols[1].metric(
+                "Neutral-aware spread MAE",
+                f"{neutral_average['spread_mae']:.2f} pts",
+                f"{spread_change:+.2f} pts",
+                delta_color="inverse",
+            )
+            metric_cols[2].metric("Previous total MAE", f"{previous_average['total_mae']:.2f} pts")
+            metric_cols[3].metric(
+                "Neutral-aware total MAE",
+                f"{neutral_average['total_mae']:.2f} pts",
+                f"{total_change:+.2f} pts",
+                delta_color="inverse",
+            )
+            table = comparison["seasons"].rename(columns={
+                "previous_season": "Season",
+                "previous_games": "Games",
+                "previous_spread_mae": "Previous spread MAE",
+                "neutral_spread_mae": "Neutral-aware spread MAE",
+                "spread_mae_change": "Spread MAE change",
+                "previous_total_mae": "Previous total MAE",
+                "neutral_total_mae": "Neutral-aware total MAE",
+                "total_mae_change": "Total MAE change",
+            })
+            columns = [
+                "Season", "Games", "Previous spread MAE", "Neutral-aware spread MAE",
+                "Spread MAE change", "Previous total MAE", "Neutral-aware total MAE",
+                "Total MAE change",
+            ]
+            st.dataframe(table[columns].round(2), width="stretch", hide_index=True)
+            st.caption("Negative MAE change means the neutral-aware model improved. A positive change means it performed worse.")
 
     with tab_postseason:
         results = st.session_state.get("postseason_results")

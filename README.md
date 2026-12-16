@@ -16,3 +16,5 @@ Set `CFBD_API_KEY` as a Streamlit secret or environment variable. Never commit A
 ## 2026 postseason test
 
 In the app, select **Train on 2026 regular season and evaluate bowls/CFP**. This fits the postseason model using only completed 2026 regular-season games, then reports predictions and metrics for completed bowl/CFP games. The postseason results are held out from training and feature generation. Historical 2020–2025 walk-forward validation is displayed separately for context; it is not the training set for the 2026 postseason model.
+
+The **Spread MAE experiment** tab compares the previous and neutral-aware spread models on the same historical walk-forward folds. 2020 is the initial training season, with 2021–2025 as scored folds; 2026 is excluded.
