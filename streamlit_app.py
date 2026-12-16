@@ -31,8 +31,8 @@ from src.model import (  # noqa: E402
 st.set_page_config(page_title="College Football Predictor", page_icon="🏈", layout="wide")
 st.markdown("""
 <style>
-.block-container {max-width: 1180px; padding-top: 1.5rem;}
-[data-testid="stMetric"] {background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px;}
+.block-container {max-width: 1120px; padding-top: 1.2rem;}
+[data-testid="stMetric"] {background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px;}
 .matchup-card {border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px; margin-bottom: 8px; background: white;}
 .matchup-grid {display: grid; grid-template-columns: 1fr 70px 1fr; align-items: center; gap: 12px;}
 .team {display: flex; align-items: center; gap: 9px; min-width: 0;}
@@ -43,10 +43,12 @@ st.markdown("""
 .matchup-score {text-align: center; font-weight: 800; font-size: 1.05rem;}
 .matchup-meta {text-align: center; color: #64748b; font-size: 0.82rem; margin-top: 5px;}
 .winner {font-size: 0.78rem; font-weight: 700; color: #0f766e;}
+.stTabs [data-baseweb="tab-list"] {gap: 8px; border-bottom: 1px solid #e2e8f0;}
+.stTabs [data-baseweb="tab"] {padding: 10px 14px; border-radius: 8px 8px 0 0;}
 </style>
 """, unsafe_allow_html=True)
 st.title("🏈 College Football Predictor")
-st.caption("The postseason model trains on completed 2026 regular-season games and predicts 2026 bowl/CFP games.")
+st.caption("Predictions, model performance, and data coverage for the 2026 season.")
 
 
 def team_asset(team_name: str, team_assets: dict) -> dict:
@@ -77,6 +79,15 @@ def render_postseason_cards(results: pd.DataFrame, team_assets: dict) -> None:
         actual_spread = row.get("point_spread")
         actual_total = row.get("total_points")
         winner = row.get("predicted_winner")
+        week = row.get("week")
+        kickoff = pd.to_datetime(row.get("startDate"), utc=True, errors="coerce")
+        kickoff_label = kickoff.strftime("%a, %b %d · %I:%M %p UTC") if pd.notna(kickoff) else ""
+        game_meta = " · ".join(
+            value for value in (
+                f"Week {week}" if pd.notna(week) else "",
+                kickoff_label,
+            ) if value
+        )
 
         score = ""
         if pd.notna(actual_spread) and pd.notna(actual_total):
@@ -94,7 +105,7 @@ def render_postseason_cards(results: pd.DataFrame, team_assets: dict) -> None:
             <div class="matchup-card">
               <div class="matchup-grid">
                 {team_mark(home, team_assets)}
-                <div class="matchup-score">{score}<div class="matchup-meta">{html.escape(str(row.get("week", "")))}</div></div>
+                <div class="matchup-score">{score}<div class="matchup-meta">{html.escape(game_meta)}</div></div>
                 {team_mark(away, team_assets, away=True)}
               </div>
               <div class="matchup-meta">{html.escape(prediction)}<br><span class="winner">Model pick: {html.escape(str(winner))}</span></div>
@@ -103,8 +114,14 @@ def render_postseason_cards(results: pd.DataFrame, team_assets: dict) -> None:
             unsafe_allow_html=True,
         )
 
-if st.sidebar.button("Refresh 2020–2026 data", type="primary"):
-    st.cache_data.clear()
+APP_STATE_VERSION = "clean-navigation-v2"
+if st.session_state.get("_app_state_version") != APP_STATE_VERSION:
+    for key in (
+        "predictor", "validation", "postseason_results", "postseason_metrics",
+        "postseason_training_games", "regular_season_review", "market_line_comparison",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state["_app_state_version"] = APP_STATE_VERSION
 
 try:
     with st.spinner("Loading regular-season and postseason games..."):
@@ -132,106 +149,100 @@ try:
     regular_summary = summarize_dataset(regular_2026_raw)
     postseason_summary = summarize_dataset(postseason_raw)
 
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Historical validation games", f"{historical_summary['games']:,}")
-    col2.metric("2026 regular-season training games", f"{regular_summary['completed']:,} completed")
-    col3.metric("2026 bowl/CFP holdout games", f"{postseason_summary['games']:,}")
-
-    tab_overview, tab_validation, tab_postseason, tab_regular_review = st.tabs([
-        "Data overview",
-        "Historical validation",
-        "2026 bowl & CFP test",
-        "2026 regular-season review",
+    tab_predictions, tab_performance, tab_data = st.tabs([
+        "Predictions",
+        "Performance",
+        "Data",
     ])
-    with tab_overview:
-        st.info(
-            "The postseason predictor is fit on completed 2026 regular-season games. Matchup features use "
-            "pregame 2026 form and weighted results from up to three prior seasons. Bowl/CFP outcomes are "
-            "excluded from model fitting and feature history."
-        )
-        with st.expander("Data coverage", expanded=False):
-            st.dataframe(pd.DataFrame([
-                {"split": "Historical data (2020–2025; validation context)", **historical_summary},
-                {"split": "2026 regular season (model training)", **regular_summary},
-                {"split": "2026 bowls and CFP (test only)", **postseason_summary},
-            ]), width="stretch", hide_index=True)
-        st.caption("Conference championship games are excluded from the holdout. No transfer or opt-out adjustments are included.")
 
-    if st.button("Train on 2026 regular season and evaluate bowls/CFP", type="primary"):
-        try:
-            with st.spinner(
-                "Running historical validation and training the 2026 postseason model. "
-                "This may take a few minutes..."
-            ):
-                # Keep historical walk-forward reporting separate from the postseason model fit.
-                validation = chronological_validation(historical)
-                completed_regular = regular_2026.dropna(subset=["point_spread", "total_points"])
-                if completed_regular.empty:
-                    raise ValueError("No completed 2026 regular-season games are available for model training.")
-                predictor = train_predictor(completed_regular)
-                results, metrics = evaluate_holdout(predictor, postseason)
-                st.session_state["predictor"] = predictor
-                st.session_state["validation"] = validation
-                st.session_state["postseason_results"] = results
-                st.session_state["postseason_metrics"] = metrics
-                st.session_state["postseason_training_games"] = len(completed_regular)
-        except ValueError as exc:
-            st.error(str(exc))
+    with tab_predictions:
+        st.subheader("2026 postseason")
+        st.caption("Predictions use the production model and pregame team data only.")
+        if not postseason.empty and st.button("Generate bowl & CFP predictions", type="primary"):
+            try:
+                with st.spinner("Training the production model and generating postseason predictions..."):
+                    completed_regular = regular_2026.dropna(subset=["point_spread", "total_points"])
+                    if completed_regular.empty:
+                        raise ValueError("No completed 2026 regular-season games are available for model training.")
+                    predictor = train_predictor(completed_regular)
+                    results, metrics = evaluate_holdout(predictor, postseason)
+                    st.session_state["predictor"] = predictor
+                    st.session_state["postseason_results"] = results
+                    st.session_state["postseason_metrics"] = metrics
+                    st.session_state["postseason_training_games"] = len(completed_regular)
+            except ValueError as exc:
+                st.error(str(exc))
 
-    if "validation" in st.session_state:
-        metrics = st.session_state["validation"]
-        with tab_validation:
-            st.subheader(f"Historical walk-forward validation (latest: {metrics['validation_season']})")
-            a, b, c = st.columns(3)
-            a.metric("Spread MAE", f"{metrics['spread_mae']:.1f} pts")
-            b.metric("Total MAE", f"{metrics['total_mae']:.1f} pts")
-            c.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption(
-                "Production predictions use weighted team results from up to three prior seasons. "
-                "The original baseline is retained for comparison; sportsbook lines are not model inputs."
+        results = st.session_state.get("postseason_results")
+        if results is None:
+            if postseason.empty:
+                st.info("No 2026 bowl or CFP matchups are available.")
+            else:
+                st.info("Generate predictions to see the bowl and CFP matchups.")
+        else:
+            score = st.session_state.get("postseason_metrics")
+            if score:
+                a, b, c, d = st.columns(4)
+                a.metric("Completed games", f"{score['games']}")
+                b.metric("Spread MAE", f"{score['spread_mae']:.2f} pts")
+                c.metric("Total MAE", f"{score['total_mae']:.2f} pts")
+                d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
+
+            prediction_view = results.copy()
+            filters = st.columns([1, 2])
+            week_values = sorted(
+                pd.to_numeric(prediction_view.get("week", pd.Series(dtype=float)), errors="coerce")
+                .dropna().astype(int).unique().tolist()
             )
-            with st.expander("View season-by-season validation"):
-                comparison_rows = []
-                for label, key in (
-                    ("Original baseline", "walk_forward"),
-                    ("Production (prior-season features)", "prior_season_walk_forward"),
-                ):
-                    for row in metrics[key]:
-                        comparison_rows.append({
-                            "model": label,
-                            "season": row["season"],
-                            "games": row["games"],
-                            "spread_mae": row["spread_mae"],
-                            "total_mae": row["total_mae"],
-                            "winner_accuracy": row["winner_accuracy"],
-                        })
-                    average = metrics[
-                        "walk_forward_average"
-                        if key == "walk_forward"
-                        else "prior_season_walk_forward_average"
+            selected_week = filters[0].selectbox(
+                "Week",
+                ["All weeks", *[str(week) for week in week_values]],
+                key="postseason_week_filter",
+            )
+            team_search = filters[1].text_input(
+                "Find a team",
+                placeholder="Search home or away team",
+                key="postseason_team_filter",
+            )
+            if selected_week != "All weeks":
+                prediction_view = prediction_view[
+                    pd.to_numeric(prediction_view["week"], errors="coerce") == int(selected_week)
+                ]
+            if team_search.strip():
+                team_mask = (
+                    prediction_view["homeTeam"].astype(str).str.contains(
+                        team_search, case=False, na=False, regex=False
+                    )
+                    | prediction_view["awayTeam"].astype(str).str.contains(
+                        team_search, case=False, na=False, regex=False
+                    )
+                )
+                prediction_view = prediction_view[team_mask]
+            if "startDate" in prediction_view.columns:
+                prediction_view = prediction_view.sort_values("startDate", na_position="last")
+            if prediction_view.empty:
+                st.info("No matchups match those filters.")
+            else:
+                st.caption(f"Showing {len(prediction_view)} of {len(results)} matchups.")
+                render_postseason_cards(prediction_view, team_assets)
+                with st.expander("Game data"):
+                    display_cols = [
+                        column for column in [
+                            "week", "startDate", "homeTeam", "awayTeam",
+                            "projected_home_spread", "projected_total", "predicted_winner",
+                            "point_spread", "total_points",
+                        ] if column in prediction_view.columns
                     ]
-                    comparison_rows.append({
-                        "model": f"{label} (all folds)",
-                        "season": "weighted average",
-                        "games": sum(row["games"] for row in metrics[key]),
-                        "spread_mae": average["spread_mae"],
-                        "total_mae": average["total_mae"],
-                        "winner_accuracy": average["winner_accuracy"],
-                    })
-                st.dataframe(pd.DataFrame(comparison_rows), width="stretch", hide_index=True)
+                    st.dataframe(prediction_view[display_cols], width="stretch", hide_index=True)
 
-    with tab_regular_review:
-        st.subheader("2026 regular-season predictions vs actual scores")
-        st.caption(
-            "The model trains on 2020–2025 only. Each 2026 game is predicted from that team's results "
-            "before the game; 2026 outcomes are never used to fit the model or the game's own features."
-        )
-        if st.button("Calculate 2026 regular-season predictions", key="calculate_2026_regular_review"):
+    with tab_performance:
+        st.subheader("Model performance")
+        st.caption("Compare production predictions with the original baseline and historical results.")
+        if st.button("Run performance review", type="primary", key="run_performance_review"):
             st.session_state.pop("market_line_comparison", None)
             try:
-                with st.spinner(
-                    "Training both models on 2020–2025 and evaluating 2026 regular-season games..."
-                ):
+                with st.spinner("Running walk-forward validation and the 2026 head-to-head..."):
+                    validation = chronological_validation(historical)
                     completed_historical = historical.dropna(subset=["point_spread", "total_points"])
                     if completed_historical.empty:
                         raise ValueError("No completed 2020–2025 games are available for model training.")
@@ -265,6 +276,7 @@ try:
                         total_mae=("total_error", lambda errors: errors.abs().mean()),
                         winner_accuracy=("winner_correct", "mean"),
                     ).reset_index()
+                    st.session_state["validation"] = validation
                     st.session_state["regular_season_review"] = {
                         "results": results,
                         "metrics": metrics,
@@ -274,46 +286,56 @@ try:
                     }
             except ValueError as exc:
                 st.error(str(exc))
-        if "regular_season_review" not in st.session_state:
-            st.info("Run the evaluation to calculate results; they will appear below the tabs.")
 
-    with tab_postseason:
-        results = st.session_state.get("postseason_results")
-        if results is None:
-            st.info("Click ‘Train on 2026 regular season and evaluate bowls/CFP’ to generate predictions and score completed games.")
-        else:
-            st.caption(f"Postseason model training rows: {st.session_state.get('postseason_training_games', 0)} completed 2026 regular-season games.")
-            score = st.session_state.get("postseason_metrics")
-            if score:
-                a, b, c, d = st.columns(4)
-                a.metric("Completed postseason games", f"{score['games']}")
-                b.metric("Spread MAE", f"{score['spread_mae']:.2f} pts")
-                c.metric("Total MAE", f"{score['total_mae']:.2f} pts")
-                d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
-            else:
-                st.warning("No completed bowl/CFP results are available to score yet. Predictions are still shown below.")
-            render_postseason_cards(results, team_assets)
-            with st.expander("View game data"):
-                display_cols = [c for c in ["week", "startDate", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "point_spread", "total_points"] if c in results.columns]
-                st.dataframe(results[display_cols], width="stretch", hide_index=True)
+        validation = st.session_state.get("validation")
+        regular_review = st.session_state.get("regular_season_review")
+        if validation is None and regular_review is None:
+            st.info("Run the review to see walk-forward and 2026 results.")
 
-    regular_review = st.session_state.get("regular_season_review")
-    if regular_review:
-        st.divider()
-        st.subheader("2026 regular-season evaluation results")
-        st.caption(
-            f"Training games: {regular_review['training_games']:,} from 2020–2025. "
-            "Per-game 2026 features use results available before kickoff."
-        )
-        score = regular_review["metrics"]
-        if score:
-            a, b, c, d = st.columns(4)
-            a.metric("Completed games", f"{score['games']}")
-            b.metric("Spread MAE", f"{score['spread_mae']:.2f} pts")
-            c.metric("Total MAE", f"{score['total_mae']:.2f} pts")
-            d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
-            st.subheader("2026 holdout: production model vs original baseline")
+        if validation is not None:
+            st.markdown("#### Historical walk-forward")
+            a, b, c = st.columns(3)
+            a.metric("Latest season spread MAE", f"{validation['spread_mae']:.2f} pts")
+            b.metric("Latest season total MAE", f"{validation['total_mae']:.2f} pts")
+            c.metric("Latest season winner accuracy", f"{validation['winner_accuracy']:.1%}")
+            with st.expander("Season-by-season comparison"):
+                comparison_rows = []
+                for label, key, average_key in (
+                    ("Original baseline", "walk_forward", "walk_forward_average"),
+                    (
+                        "Production (prior-season features)",
+                        "prior_season_walk_forward",
+                        "prior_season_walk_forward_average",
+                    ),
+                ):
+                    for row in validation[key]:
+                        comparison_rows.append({
+                            "model": label,
+                            "season": row["season"],
+                            "games": row["games"],
+                            "spread_mae": row["spread_mae"],
+                            "total_mae": row["total_mae"],
+                            "winner_accuracy": row["winner_accuracy"],
+                        })
+                    average = validation[average_key]
+                    comparison_rows.append({
+                        "model": f"{label} (all folds)",
+                        "season": "weighted average",
+                        "games": sum(row["games"] for row in validation[key]),
+                        "spread_mae": average["spread_mae"],
+                        "total_mae": average["total_mae"],
+                        "winner_accuracy": average["winner_accuracy"],
+                    })
+                st.dataframe(pd.DataFrame(comparison_rows), width="stretch", hide_index=True)
+
+        if regular_review is not None:
+            st.markdown("#### 2026 regular-season holdout")
+            score = regular_review["metrics"]
             baseline_score = regular_review["baseline_metrics"]
+            st.caption(
+                f"Both models trained on {regular_review['training_games']:,} completed 2020–2025 games. "
+                "The 2026 comparison is exploratory; 2027 will be a cleaner prospective test."
+            )
             st.dataframe(pd.DataFrame([
                 {
                     "model": "Original baseline",
@@ -330,106 +352,131 @@ try:
                     "winner_accuracy": f"{score['winner_accuracy']:.1%}",
                 },
             ]), width="stretch", hide_index=True)
-            st.caption(
-                "Both models use game-result features only and train on completed 2020–2025 games. "
-                "The 2026 comparison is exploratory because the prior-season approach was selected after "
-                "reviewing the baseline's 2026 results; a future season is the cleaner final test."
-            )
-            st.dataframe(regular_review["weekly"].round(2), width="stretch", hide_index=True)
+            with st.expander("Weekly results"):
+                st.dataframe(regular_review["weekly"].round(2), width="stretch", hide_index=True)
 
-        results = regular_review["results"]
-        completed_results = results.dropna(subset=["point_spread", "total_points"]).copy()
-        if not completed_results.empty:
-            completed_results["largest_error"] = completed_results[
-                ["spread_error", "total_error"]
-            ].abs().max(axis=1)
-            detail_columns = [
-                "week", "startDate", "homeTeam", "awayTeam",
-                "projected_home_score", "actual_home_score",
-                "projected_away_score", "actual_away_score",
-                "predicted_home_margin", "point_spread", "spread_error",
-                "projected_total", "total_points", "total_error",
-                "predicted_winner", "actual_winner", "winner_correct",
-            ]
-            st.subheader("Largest prediction misses")
-            st.dataframe(
-                completed_results.nlargest(20, "largest_error")[detail_columns].round(2),
-                width="stretch",
-                hide_index=True,
-            )
-            st.download_button(
-                "Download all per-game results (CSV)",
-                data=completed_results[detail_columns].to_csv(index=False).encode("utf-8"),
-                file_name="2026_regular_season_predictions_vs_actuals.csv",
-                mime="text/csv",
-            )
-            st.caption(
-                "The CFBD lines feed provides archived bookmaker lines without timestamps. "
-                "This is a median market-line proxy, not a verified closing-line comparison."
-            )
-            if st.button("Compare with CFBD market lines", key="compare_2026_market_lines"):
-                st.session_state.pop("market_line_comparison", None)
-                try:
-                    with st.spinner("Loading archived bookmaker lines and matching games by ID..."):
-                        market_lines = fetch_market_lines(2026, get_cfbd_api_key())
-                        matched, market_metrics = compare_market_lines(
-                            completed_results,
-                            market_lines,
-                        )
-                        st.session_state["market_line_comparison"] = {
-                            "results": matched,
-                            "metrics": market_metrics,
-                        }
-                except (CFBDConfigError, requests.exceptions.RequestException, RuntimeError, ValueError) as exc:
-                    st.error(f"Could not compare market lines: {exc}")
-
-            market_comparison = st.session_state.get("market_line_comparison")
-            if market_comparison:
-                market_metrics = market_comparison["metrics"]
-                spread = market_metrics["spread"]
-                total = market_metrics["total"]
-                st.caption(
-                    f"Line coverage: spread {spread['games']}/{len(completed_results)} games; "
-                    f"total {total['games']}/{len(completed_results)} games."
-                )
-                if spread["games"]:
-                    st.markdown(f"**Spread MAE** ({spread['games']} games)")
-                    model_col, market_col = st.columns(2)
-                    model_col.metric("Model", f"{spread['model_mae']:.2f} pts")
-                    market_col.metric("CFBD median market line", f"{spread['market_mae']:.2f} pts")
-                else:
-                    st.info("No completed games had a matching CFBD spread line.")
-                if total["games"]:
-                    st.markdown(f"**Total MAE** ({total['games']} games)")
-                    model_col, market_col = st.columns(2)
-                    model_col.metric("Model", f"{total['model_mae']:.2f} pts")
-                    market_col.metric("CFBD median market total", f"{total['market_mae']:.2f} pts")
-                else:
-                    st.info("No completed games had a matching CFBD total line.")
-                market_results = market_comparison["results"]
-                market_columns = [
-                    column for column in [
-                        "id", "week", "startDate", "homeTeam", "awayTeam",
-                        "predicted_home_margin", "market_home_margin", "point_spread",
-                        "projected_total", "market_total", "total_points",
-                        "spread_provider_count", "total_provider_count",
-                    ] if column in market_results.columns
+            results = regular_review["results"]
+            completed_results = results.dropna(subset=["point_spread", "total_points"]).copy()
+            if not completed_results.empty:
+                completed_results["largest_error"] = completed_results[
+                    ["spread_error", "total_error"]
+                ].abs().max(axis=1)
+                detail_columns = [
+                    "week", "startDate", "homeTeam", "awayTeam",
+                    "projected_home_score", "actual_home_score",
+                    "projected_away_score", "actual_away_score",
+                    "predicted_home_margin", "point_spread", "spread_error",
+                    "projected_total", "total_points", "total_error",
+                    "predicted_winner", "actual_winner", "winner_correct",
                 ]
-                available_market_results = market_results.dropna(
-                    subset=["market_home_margin", "market_total"],
-                    how="all",
-                )
-                st.dataframe(
-                    available_market_results[market_columns].round(2),
-                    width="stretch",
-                    hide_index=True,
-                )
-                st.download_button(
-                    "Download matched market lines (CSV)",
-                    data=available_market_results[market_columns].to_csv(index=False).encode("utf-8"),
-                    file_name="2026_regular_season_market_line_comparison.csv",
-                    mime="text/csv",
-                )
+                with st.expander("Largest misses and per-game results"):
+                    st.dataframe(
+                        completed_results.nlargest(20, "largest_error")[detail_columns].round(2),
+                        width="stretch",
+                        hide_index=True,
+                    )
+                    st.download_button(
+                        "Download per-game results",
+                        data=completed_results[detail_columns].to_csv(index=False).encode("utf-8"),
+                        file_name="2026_regular_season_predictions_vs_actuals.csv",
+                        mime="text/csv",
+                    )
+
+                st.markdown("#### Archived market comparison")
+                st.caption("CFBD archived bookmaker medians are a proxy, not verified closing lines.")
+                if st.button("Compare with CFBD market lines", key="compare_2026_market_lines"):
+                    st.session_state.pop("market_line_comparison", None)
+                    try:
+                        with st.spinner("Loading archived lines and matching games by ID..."):
+                            market_lines = fetch_market_lines(2026, get_cfbd_api_key())
+                            matched, market_metrics = compare_market_lines(completed_results, market_lines)
+                            st.session_state["market_line_comparison"] = {
+                                "results": matched,
+                                "metrics": market_metrics,
+                            }
+                    except (CFBDConfigError, requests.exceptions.RequestException, RuntimeError, ValueError) as exc:
+                        st.error(f"Could not compare market lines: {exc}")
+
+                market_comparison = st.session_state.get("market_line_comparison")
+                if market_comparison:
+                    spread = market_comparison["metrics"]["spread"]
+                    total = market_comparison["metrics"]["total"]
+                    st.caption(
+                        f"Coverage: spread {spread['games']}/{len(completed_results)}, "
+                        f"total {total['games']}/{len(completed_results)} games."
+                    )
+                    st.dataframe(pd.DataFrame([
+                        {
+                            "market": "Spread",
+                            "games": spread["games"],
+                            "production_mae": (
+                                f"{spread['model_mae']:.2f}" if spread["model_mae"] is not None else "—"
+                            ),
+                            "CFBD_median_mae": (
+                                f"{spread['market_mae']:.2f}" if spread["market_mae"] is not None else "—"
+                            ),
+                        },
+                        {
+                            "market": "Total",
+                            "games": total["games"],
+                            "production_mae": (
+                                f"{total['model_mae']:.2f}" if total["model_mae"] is not None else "—"
+                            ),
+                            "CFBD_median_mae": (
+                                f"{total['market_mae']:.2f}" if total["market_mae"] is not None else "—"
+                            ),
+                        },
+                    ]), width="stretch", hide_index=True)
+                    market_columns = [
+                        column for column in [
+                            "week", "startDate", "homeTeam", "awayTeam",
+                            "predicted_home_margin", "market_home_margin", "point_spread",
+                            "projected_total", "market_total", "total_points",
+                            "spread_provider_count", "total_provider_count",
+                        ] if column in market_comparison["results"].columns
+                    ]
+                    with st.expander("Matched market lines"):
+                        available = market_comparison["results"].dropna(
+                            subset=["market_home_margin", "market_total"],
+                            how="all",
+                        )
+                        st.dataframe(available[market_columns].round(2), width="stretch", hide_index=True)
+                        st.download_button(
+                            "Download matched market lines",
+                            data=available[market_columns].to_csv(index=False).encode("utf-8"),
+                            file_name="2026_regular_season_market_line_comparison.csv",
+                            mime="text/csv",
+                        )
+
+    with tab_data:
+        st.subheader("Data & model")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Historical games", f"{historical_summary['games']:,}")
+        col2.metric("2026 regular season", f"{regular_summary['completed']:,} completed")
+        col3.metric("2026 postseason matchups", f"{postseason_summary['games']:,}")
+        st.caption("CFBD data is cached for up to 24 hours.")
+        if st.button("Refresh CFBD data"):
+            st.cache_data.clear()
+            for key in (
+                "predictor", "validation", "postseason_results", "postseason_metrics",
+                "postseason_training_games", "regular_season_review", "market_line_comparison",
+            ):
+                st.session_state.pop(key, None)
+            st.rerun()
+        with st.expander("Data coverage"):
+            st.dataframe(pd.DataFrame([
+                {"split": "Historical data (2020–2025)", **historical_summary},
+                {"split": "2026 regular season", **regular_summary},
+                {"split": "2026 bowls and CFP", **postseason_summary},
+            ]), width="stretch", hide_index=True)
+        with st.expander("Model notes"):
+            st.markdown(
+                "- Production uses current-season form and weighted results from up to three prior seasons.\n"
+                "- Sportsbook lines are used only for evaluation, never as prediction inputs.\n"
+                "- Postseason outcomes do not update team form or train the postseason model.\n"
+                "- Conference championship games are excluded from the postseason holdout.\n"
+                "- Transfer and opt-out adjustments are not included."
+            )
 
 except CFBDConfigError as exc:
     st.error(str(exc))
