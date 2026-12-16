@@ -95,6 +95,24 @@ def fetch_postseason_games(season: int, api_key: str) -> pd.DataFrame:
     return games.loc[~conference_title].copy()
 
 
+@st.cache_data(ttl=24 * 60 * 60, show_spinner=False)
+def fetch_team_assets(api_key: str) -> Dict[str, Dict[str, str]]:
+    rows = fetch_json("/teams", {}, api_key)
+    assets: Dict[str, Dict[str, str]] = {}
+    for row in rows:
+        school = row.get("school")
+        if not school:
+            continue
+        logos = row.get("logos") or []
+        assets[normalize_team_name(school)] = {
+            "abbreviation": str(row.get("abbreviation") or school),
+            "color": str(row.get("color") or "#64748b").strip().replace("#", ""),
+            "alt_color": str(row.get("altColor") or "#ffffff").strip().replace("#", ""),
+            "logo": str(logos[0]) if logos else "",
+        }
+    return assets
+
+
 def build_training_dataset(training_seasons: Iterable[int] = DEFAULT_TRAINING_SEASONS, test_season: int = DEFAULT_TEST_SEASON) -> tuple[pd.DataFrame, pd.DataFrame]:
     api_key = get_cfbd_api_key()
     games = fetch_regular_season_games(list(training_seasons) + [test_season], api_key)

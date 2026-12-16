@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import html
 
 import pandas as pd
 import requests
@@ -9,13 +10,91 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.cfbd_data import CFBDConfigError, build_postseason_dataset, summarize_dataset  # noqa: E402
+from src.cfbd_data import (  # noqa: E402
+    CFBDConfigError,
+    build_postseason_dataset,
+    fetch_team_assets,
+    get_cfbd_api_key,
+    normalize_team_name,
+    summarize_dataset,
+)
 from src.features import build_frozen_postseason_features, build_matchup_features  # noqa: E402
 from src.model import chronological_validation, evaluate_holdout, train_predictor  # noqa: E402
 
 st.set_page_config(page_title="College Football Predictor", page_icon="🏈", layout="wide")
+st.markdown("""
+<style>
+.block-container {max-width: 1180px; padding-top: 1.5rem;}
+[data-testid="stMetric"] {background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px;}
+.matchup-card {border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px; margin-bottom: 8px; background: white;}
+.matchup-grid {display: grid; grid-template-columns: 1fr 70px 1fr; align-items: center; gap: 12px;}
+.team {display: flex; align-items: center; gap: 9px; min-width: 0;}
+.team.away {justify-content: flex-end; text-align: right;}
+.team-name {font-weight: 700; line-height: 1.15;}
+.team-logo {width: 38px; height: 38px; object-fit: contain;}
+.helmet-fallback {width: 38px; height: 38px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: white; font-size: 18px;}
+.matchup-score {text-align: center; font-weight: 800; font-size: 1.05rem;}
+.matchup-meta {text-align: center; color: #64748b; font-size: 0.82rem; margin-top: 5px;}
+.winner {font-size: 0.78rem; font-weight: 700; color: #0f766e;}
+</style>
+""", unsafe_allow_html=True)
 st.title("🏈 College Football Predictor")
 st.caption("The postseason model trains on completed 2026 regular-season games and predicts 2026 bowl/CFP games.")
+
+
+def team_asset(team_name: str, team_assets: dict) -> dict:
+    return team_assets.get(normalize_team_name(team_name), {})
+
+
+def team_mark(team_name: str, team_assets: dict, away: bool = False) -> str:
+    name = html.escape(str(team_name))
+    asset = team_asset(team_name, team_assets)
+    logo = asset.get("logo")
+    if logo:
+        mark = f'<img class="team-logo" src="{html.escape(logo)}" alt="">'
+    else:
+        color = asset.get("color", "64748b")
+        mark = f'<span class="helmet-fallback" style="background-color:#{html.escape(color)}">🏈</span>'
+    team = f'<div class="team-name">{name}</div>'
+    if away:
+        return f'<div class="team away"><div>{team}</div>{mark}</div>'
+    return f'<div class="team"><div>{mark}</div>{team}</div>'
+
+
+def render_postseason_cards(results: pd.DataFrame, team_assets: dict) -> None:
+    for _, row in results.iterrows():
+        home = str(row.get("homeTeam", ""))
+        away = str(row.get("awayTeam", ""))
+        projected_spread = row.get("projected_home_spread")
+        projected_total = row.get("projected_total")
+        actual_spread = row.get("point_spread")
+        actual_total = row.get("total_points")
+        winner = row.get("predicted_winner")
+
+        score = ""
+        if pd.notna(actual_spread) and pd.notna(actual_total):
+            home_score = (float(actual_total) + float(actual_spread)) / 2
+            away_score = (float(actual_total) - float(actual_spread)) / 2
+            score = f"{home_score:.0f}–{away_score:.0f}"
+        else:
+            score = "vs"
+
+        prediction = ""
+        if pd.notna(projected_spread) and pd.notna(projected_total):
+            prediction = f"Spread {float(projected_spread):+.1f}  ·  Total {float(projected_total):.1f}"
+        st.markdown(
+            f"""
+            <div class="matchup-card">
+              <div class="matchup-grid">
+                {team_mark(home, team_assets)}
+                <div class="matchup-score">{score}<div class="matchup-meta">{html.escape(str(row.get("week", "")))}</div></div>
+                {team_mark(away, team_assets, away=True)}
+              </div>
+              <div class="matchup-meta">{html.escape(prediction)}<br><span class="winner">Model pick: {html.escape(str(winner))}</span></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 if st.sidebar.button("Refresh 2020–2026 data", type="primary"):
     st.cache_data.clear()
@@ -23,6 +102,7 @@ if st.sidebar.button("Refresh 2020–2026 data", type="primary"):
 try:
     with st.spinner("Loading regular-season and postseason games..."):
         historical_raw, regular_2026_raw, postseason_raw = build_postseason_dataset()
+        team_assets = fetch_team_assets(get_cfbd_api_key())
 
     historical = build_matchup_features(historical_raw)
     regular_2026 = build_matchup_features(regular_2026_raw)
@@ -39,11 +119,12 @@ try:
     tab_overview, tab_validation, tab_postseason = st.tabs(["Data overview", "Historical validation", "2026 bowl & CFP test"])
     with tab_overview:
         st.info("The postseason predictor is fit on completed 2026 regular-season games. Its input features for every postseason matchup are frozen from 2026 regular-season results only. Bowl/CFP outcomes are excluded from model fitting and feature history.")
-        st.dataframe(pd.DataFrame([
-            {"split": "Historical data (2020–2025; validation context)", **historical_summary},
-            {"split": "2026 regular season (model training)", **regular_summary},
-            {"split": "2026 bowls and CFP (test only)", **postseason_summary},
-        ]), width="stretch", hide_index=True)
+        with st.expander("Data coverage", expanded=False):
+            st.dataframe(pd.DataFrame([
+                {"split": "Historical data (2020–2025; validation context)", **historical_summary},
+                {"split": "2026 regular season (model training)", **regular_summary},
+                {"split": "2026 bowls and CFP (test only)", **postseason_summary},
+            ]), width="stretch", hide_index=True)
         st.caption("Conference championship games are excluded from the holdout. No transfer or opt-out adjustments are included.")
 
     if st.button("Train on 2026 regular season and evaluate bowls/CFP", type="primary"):
@@ -72,7 +153,8 @@ try:
             b.metric("Total MAE", f"{metrics['total_mae']:.1f} pts")
             c.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
             st.caption("Historical 2020–2025 validation is informational; the postseason predictor itself is trained on completed 2026 regular-season games.")
-            st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
+            with st.expander("View season-by-season validation"):
+                st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
 
     with tab_postseason:
         results = st.session_state.get("postseason_results")
@@ -89,8 +171,10 @@ try:
                 d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
             else:
                 st.warning("No completed bowl/CFP results are available to score yet. Predictions are still shown below.")
-            display_cols = [c for c in ["week", "startDate", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "point_spread", "total_points"] if c in results.columns]
-            st.dataframe(results[display_cols], width="stretch", hide_index=True)
+            render_postseason_cards(results, team_assets)
+            with st.expander("View game data"):
+                display_cols = [c for c in ["week", "startDate", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "point_spread", "total_points"] if c in results.columns]
+                st.dataframe(results[display_cols], width="stretch", hide_index=True)
 
 except CFBDConfigError as exc:
     st.error(str(exc))
