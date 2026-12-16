@@ -157,7 +157,7 @@ try:
             a.metric("Spread MAE", f"{metrics['spread_mae']:.1f} pts")
             b.metric("Total MAE", f"{metrics['total_mae']:.1f} pts")
             c.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption("Historical 2020–2025 validation is informational; the postseason predictor itself is trained on completed 2026 regular-season games.")
+            st.caption("Historical validation uses the previous model as the production baseline. Neutral-site alternatives are compared in the Spread MAE experiment tab.")
             with st.expander("View season-by-season validation"):
                 st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
 
@@ -181,7 +181,10 @@ try:
                             historical_raw,
                             exclude_neutral_from_home_advantage=False,
                         ),
-                        True: historical,
+                        True: build_matchup_features(
+                            historical_raw,
+                            exclude_neutral_from_home_advantage=True,
+                        ),
                     }
                     variant_metrics = {}
                     for label, include_indicator, exclude_neutral_games in variants:

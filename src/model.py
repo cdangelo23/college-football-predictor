@@ -42,7 +42,7 @@ def _regressor() -> object:
     return make_pipeline(SimpleImputer(strategy="median", add_indicator=True), HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23))
 
 
-def train_predictor(training_games: pd.DataFrame, *, include_neutral_site_feature: bool = True) -> Predictor:
+def train_predictor(training_games: pd.DataFrame, *, include_neutral_site_feature: bool = False) -> Predictor:
     required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
     if missing:
@@ -82,7 +82,7 @@ def _weighted_average(rows: list[dict], field: str) -> float:
 def chronological_validation(
     training_games: pd.DataFrame,
     *,
-    include_neutral_site_feature: bool = True,
+    include_neutral_site_feature: bool = False,
 ) -> dict:
     """Walk forward through completed training seasons."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()

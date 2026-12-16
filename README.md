@@ -1,6 +1,6 @@
 # College Football Predictor
 
-A Streamlit application for college football matchup prediction. The 2026 postseason model is trained on completed 2026 regular-season games and evaluated on 2026 bowl and CFP games. Spread predictions include a neutral-site feature, and neutral games do not contribute to team-specific home-advantage history. Postseason scores are never used to fit the model or update the pregame feature history. Conference championship games are excluded from the postseason test set. Player transfer/opt-out adjustments are not included.
+A Streamlit application for college football matchup prediction. The 2026 postseason model is trained on completed 2026 regular-season games and evaluated on 2026 bowl and CFP games. The production predictor currently uses the previous model without a neutral-site indicator or neutral-game exclusion from home-advantage history; the **Spread MAE experiment** tab compares both changes separately and together. Postseason scores are never used to fit the model or update the pregame feature history. Conference championship games are excluded from the postseason test set. Player transfer/opt-out adjustments are not included.
 
 ## Run locally
 

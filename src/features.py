@@ -37,7 +37,7 @@ def _neutral_site_flag(value: object) -> float:
 def build_matchup_features(
     games: pd.DataFrame,
     *,
-    exclude_neutral_from_home_advantage: bool = True,
+    exclude_neutral_from_home_advantage: bool = False,
 ) -> pd.DataFrame:
     """Build chronological, pregame-only team form and spread features."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
