@@ -116,11 +116,12 @@ try:
     col2.metric("2026 regular-season training games", f"{regular_summary['completed']:,} completed")
     col3.metric("2026 bowl/CFP holdout games", f"{postseason_summary['games']:,}")
 
-    tab_overview, tab_validation, tab_postseason, tab_spread_experiment = st.tabs([
+    tab_overview, tab_validation, tab_postseason, tab_spread_experiment, tab_opponent_experiment = st.tabs([
         "Data overview",
         "Historical validation",
         "2026 bowl & CFP test",
         "Spread MAE experiment",
+        "Opponent-adjusted form",
     ])
     with tab_overview:
         st.info("The postseason predictor is fit on completed 2026 regular-season games. Its input features for every postseason matchup are frozen from 2026 regular-season results only. Bowl/CFP outcomes are excluded from model fitting and feature history.")
@@ -216,6 +217,45 @@ try:
         if "neutral_site_ablation" not in st.session_state:
             st.info("Run the ablation to calculate and display results below the tabs.")
 
+    with tab_opponent_experiment:
+        st.subheader("Opponent-adjusted form: walk-forward comparison")
+        st.caption(
+            "For each prior game, adjust a team's margin by subtracting the opponent's average point margin "
+            "known before that game (0 before the opponent has played). History resets each season. "
+            "The feature is spread-only; 2026 is excluded."
+        )
+        if st.button("Calculate opponent-adjusted MAE", key="calculate_opponent_adjusted_mae"):
+            try:
+                with st.spinner("Training baseline and opponent-adjusted models on the 2021–2025 folds..."):
+                    baseline_metrics = chronological_validation(historical)
+                    adjusted_metrics = chronological_validation(
+                        historical,
+                        include_opponent_adjusted_features=True,
+                    )
+                    season_rows = []
+                    for baseline_row, adjusted_row in zip(
+                        baseline_metrics["walk_forward"],
+                        adjusted_metrics["walk_forward"],
+                    ):
+                        season_rows.append({
+                            "Season": baseline_row["season"],
+                            "Games": baseline_row["games"],
+                            "Baseline spread MAE": baseline_row["spread_mae"],
+                            "Opponent-adjusted spread MAE": adjusted_row["spread_mae"],
+                            "Spread MAE change": adjusted_row["spread_mae"] - baseline_row["spread_mae"],
+                            "Baseline total MAE": baseline_row["total_mae"],
+                            "Opponent-adjusted total MAE": adjusted_row["total_mae"],
+                        })
+                    st.session_state["opponent_adjusted_mae"] = {
+                        "seasons": pd.DataFrame(season_rows),
+                        "baseline": baseline_metrics["walk_forward_average"],
+                        "adjusted": adjusted_metrics["walk_forward_average"],
+                    }
+            except ValueError as exc:
+                st.error(str(exc))
+        if "opponent_adjusted_mae" not in st.session_state:
+            st.info("Run the experiment to calculate results; they will appear below the tabs.")
+
     with tab_postseason:
         results = st.session_state.get("postseason_results")
         if results is None:
@@ -258,6 +298,30 @@ try:
             f"Total MAE control (previous vs both changes): {baseline_total:.2f} vs "
             f"{combined_total:.2f} pts. Negative spread MAE change means improvement."
         )
+
+    opponent_comparison = st.session_state.get("opponent_adjusted_mae")
+    if opponent_comparison:
+        st.divider()
+        st.subheader("Opponent-adjusted form results")
+        baseline = opponent_comparison["baseline"]
+        adjusted = opponent_comparison["adjusted"]
+        spread_change = adjusted["spread_mae"] - baseline["spread_mae"]
+        a, b, c = st.columns(3)
+        a.metric("Baseline spread MAE", f"{baseline['spread_mae']:.2f} pts")
+        b.metric(
+            "Opponent-adjusted spread MAE",
+            f"{adjusted['spread_mae']:.2f} pts",
+            f"{spread_change:+.2f} pts",
+            delta_color="inverse",
+        )
+        c.metric(
+            "Total MAE control",
+            f"{adjusted['total_mae']:.2f} pts",
+            f"{adjusted['total_mae'] - baseline['total_mae']:+.2f} pts",
+            delta_color="inverse",
+        )
+        st.dataframe(opponent_comparison["seasons"].round(2), width="stretch", hide_index=True)
+        st.caption("Negative spread MAE change means improvement. 2020 is the seed season; validation folds are 2021–2025.")
 
 except CFBDConfigError as exc:
     st.error(str(exc))

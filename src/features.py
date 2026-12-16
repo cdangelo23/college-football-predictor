@@ -19,6 +19,12 @@ SPREAD_ONLY_FEATURE_COLUMNS = [
     "home_team_home_advantage",
     "away_team_home_advantage",
     "neutral_site",
+    "home_pregame_opponent_adjusted_margin",
+    "away_pregame_opponent_adjusted_margin",
+]
+OPPONENT_ADJUSTED_FEATURE_COLUMNS = [
+    "home_pregame_opponent_adjusted_margin",
+    "away_pregame_opponent_adjusted_margin",
 ]
 SPREAD_FEATURE_COLUMNS = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
 
@@ -64,7 +70,7 @@ def build_matchup_features(
     frame["_date_key"] = frame["_kickoff"].dt.strftime("%Y-%m-%d").fillna("unknown")
 
     # PF, PA, win flag, team-perspective margin, and venue class.
-    history: dict[tuple[Any, str], list[tuple[float, float, float, float, str]]] = defaultdict(list)
+    history: dict[tuple[Any, str], list[tuple[float, float, float, float, str, float]]] = defaultdict(list)
     feature_records: dict[Any, dict[str, float]] = {}
     groups = frame.groupby(["season", "week", "_date_key"], sort=False, dropna=False)
     for (season, _week, _date), day in groups:
@@ -80,6 +86,9 @@ def build_matchup_features(
                     record[prefix + "points_against"] = sum(x[1] for x in team_history) / len(team_history)
                     record[prefix + "win_rate"] = sum(x[2] for x in team_history) / len(team_history)
                     record[prefix + "margin"] = record[prefix + "points_for"] - record[prefix + "points_against"]
+                    record[f"{side}_pregame_opponent_adjusted_margin"] = (
+                        sum(x[5] for x in team_history) / len(team_history)
+                    )
                     home_margins = [x[3] for x in team_history if x[4] == "home"]
                     away_margins = [x[3] for x in team_history if x[4] == "away"]
                     record[f"{side}_team_home_advantage"] = (
@@ -89,6 +98,7 @@ def build_matchup_features(
                 else:
                     for suffix in ("points_for", "points_against", "win_rate", "margin"):
                         record[prefix + suffix] = float("nan")
+                    record[f"{side}_pregame_opponent_adjusted_margin"] = float("nan")
                     record[f"{side}_team_home_advantage"] = float("nan")
 
             feature_records[row.id] = record
@@ -99,13 +109,27 @@ def build_matchup_features(
                 neutral_flag = row.neutral_site if exclude_neutral_from_home_advantage else 0.0
                 home_venue = "neutral" if neutral_flag == 1 else "home" if neutral_flag == 0 else "unknown"
                 away_venue = "neutral" if neutral_flag == 1 else "away" if neutral_flag == 0 else "unknown"
+                home_history = history[(season, home_team)]
+                away_history = history[(season, away_team)]
+                home_opponent_adjusted_margin = margin - (
+                    sum(x[3] for x in away_history) / len(away_history) if away_history else 0.0
+                )
+                away_opponent_adjusted_margin = -margin - (
+                    sum(x[3] for x in home_history) / len(home_history) if home_history else 0.0
+                )
                 pending_updates.extend([
-                    (season, home_team, float(home_points), float(away_points), float(margin > 0), margin, home_venue),
-                    (season, away_team, float(away_points), float(home_points), float(margin < 0), -margin, away_venue),
+                    (
+                        season, home_team, float(home_points), float(away_points),
+                        float(margin > 0), margin, home_venue, home_opponent_adjusted_margin,
+                    ),
+                    (
+                        season, away_team, float(away_points), float(home_points),
+                        float(margin < 0), -margin, away_venue, away_opponent_adjusted_margin,
+                    ),
                 ])
         # Same-day games do not inform one another.
-        for season_key, team, scored, allowed, won, team_margin, venue in pending_updates:
-            history[(season_key, team)].append((scored, allowed, won, team_margin, venue))
+        for season_key, team, scored, allowed, won, team_margin, venue, adjusted_margin in pending_updates:
+            history[(season_key, team)].append((scored, allowed, won, team_margin, venue, adjusted_margin))
 
     all_features = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
     mapped = {column: {game_id: values[column] for game_id, values in feature_records.items()} for column in all_features}

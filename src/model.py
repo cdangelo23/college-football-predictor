@@ -9,7 +9,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import make_pipeline
 
-from .features import FEATURE_COLUMNS, SPREAD_FEATURE_COLUMNS
+from .features import FEATURE_COLUMNS, OPPONENT_ADJUSTED_FEATURE_COLUMNS, SPREAD_FEATURE_COLUMNS
 
 TARGETS = {"spread": "point_spread", "total": "total_points"}
 SCORE_KEYS = ("spread_mae", "spread_rmse", "total_mae", "total_rmse", "winner_accuracy")
@@ -42,7 +42,12 @@ def _regressor() -> object:
     return make_pipeline(SimpleImputer(strategy="median", add_indicator=True), HistGradientBoostingRegressor(max_iter=150, learning_rate=0.06, l2_regularization=1.0, random_state=23))
 
 
-def train_predictor(training_games: pd.DataFrame, *, include_neutral_site_feature: bool = False) -> Predictor:
+def train_predictor(
+    training_games: pd.DataFrame,
+    *,
+    include_neutral_site_feature: bool = False,
+    include_opponent_adjusted_features: bool = False,
+) -> Predictor:
     required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
     if missing:
@@ -50,11 +55,12 @@ def train_predictor(training_games: pd.DataFrame, *, include_neutral_site_featur
     data = training_games.dropna(subset=list(TARGETS.values())).copy()
     if data.empty:
         raise ValueError("No completed training games with targets are available.")
-    spread_features = (
-        SPREAD_FEATURE_COLUMNS
-        if include_neutral_site_feature
-        else [column for column in SPREAD_FEATURE_COLUMNS if column != "neutral_site"]
-    )
+    excluded_features = set()
+    if not include_neutral_site_feature:
+        excluded_features.add("neutral_site")
+    if not include_opponent_adjusted_features:
+        excluded_features.update(OPPONENT_ADJUSTED_FEATURE_COLUMNS)
+    spread_features = [column for column in SPREAD_FEATURE_COLUMNS if column not in excluded_features]
     return Predictor(
         _regressor().fit(data[spread_features], data[TARGETS["spread"]]),
         _regressor().fit(data[FEATURE_COLUMNS], data[TARGETS["total"]]),
@@ -83,6 +89,7 @@ def chronological_validation(
     training_games: pd.DataFrame,
     *,
     include_neutral_site_feature: bool = False,
+    include_opponent_adjusted_features: bool = False,
 ) -> dict:
     """Walk forward through completed training seasons."""
     completed = training_games.dropna(subset=list(TARGETS.values())).copy()
@@ -98,6 +105,7 @@ def chronological_validation(
         predictions = train_predictor(
             fit,
             include_neutral_site_feature=include_neutral_site_feature,
+            include_opponent_adjusted_features=include_opponent_adjusted_features,
         ).predict(valid)
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
         model_scores.update(season=validation_season, games=int(len(valid)))
