@@ -155,18 +155,22 @@ try:
 
     if st.button("Train on 2026 regular season and evaluate bowls/CFP", type="primary"):
         try:
-            # Keep historical walk-forward reporting separate from the postseason model fit.
-            validation = chronological_validation(historical)
-            completed_regular = regular_2026.dropna(subset=["point_spread", "total_points"])
-            if completed_regular.empty:
-                raise ValueError("No completed 2026 regular-season games are available for model training.")
-            predictor = train_predictor(completed_regular)
-            results, metrics = evaluate_holdout(predictor, postseason)
-            st.session_state["predictor"] = predictor
-            st.session_state["validation"] = validation
-            st.session_state["postseason_results"] = results
-            st.session_state["postseason_metrics"] = metrics
-            st.session_state["postseason_training_games"] = len(completed_regular)
+            with st.spinner(
+                "Running historical validation and training the 2026 postseason model. "
+                "This may take a few minutes..."
+            ):
+                # Keep historical walk-forward reporting separate from the postseason model fit.
+                validation = chronological_validation(historical)
+                completed_regular = regular_2026.dropna(subset=["point_spread", "total_points"])
+                if completed_regular.empty:
+                    raise ValueError("No completed 2026 regular-season games are available for model training.")
+                predictor = train_predictor(completed_regular)
+                results, metrics = evaluate_holdout(predictor, postseason)
+                st.session_state["predictor"] = predictor
+                st.session_state["validation"] = validation
+                st.session_state["postseason_results"] = results
+                st.session_state["postseason_metrics"] = metrics
+                st.session_state["postseason_training_games"] = len(completed_regular)
         except ValueError as exc:
             st.error(str(exc))
 
