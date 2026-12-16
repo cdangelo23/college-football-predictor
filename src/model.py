@@ -52,7 +52,7 @@ def train_predictor(
     *,
     include_neutral_site_feature: bool = False,
     include_opponent_adjusted_features: bool = False,
-    include_prior_season_features: bool = False,
+    include_prior_season_features: bool = True,
 ) -> Predictor:
     required = set(SPREAD_FEATURE_COLUMNS) | set(TARGETS.values()) | {"season"}
     missing = required - set(training_games.columns)
@@ -124,6 +124,7 @@ def chronological_validation(
             fit,
             include_neutral_site_feature=include_neutral_site_feature,
             include_opponent_adjusted_features=include_opponent_adjusted_features,
+            include_prior_season_features=False,
         ).predict(valid)
         model_scores = _scores(valid, predictions["predicted_home_margin"].to_numpy(), predictions["projected_total"].to_numpy())
         model_scores.update(season=validation_season, games=int(len(valid)))
@@ -162,8 +163,13 @@ def chronological_validation(
         "Team form": {key: _weighted_average(baseline_team_rows, key) for key in SCORE_KEYS},
     }
     return {
-        "validation_season": latest["season"], "games": latest["games"],
-        **{key: latest[key] for key in SCORE_KEYS}, "walk_forward": season_rows,
+        "validation_season": prior_latest["season"], "games": prior_latest["games"],
+        **{key: prior_latest[key] for key in SCORE_KEYS}, "walk_forward": season_rows,
+        "baseline_latest": {
+            "season": latest["season"],
+            "games": latest["games"],
+            **{key: latest[key] for key in SCORE_KEYS},
+        },
         "walk_forward_average": {key: _weighted_average(season_rows, key) for key in SCORE_KEYS},
         "prior_season_latest": {
             "season": prior_latest["season"],

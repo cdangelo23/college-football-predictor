@@ -164,7 +164,10 @@ class NeutralSiteFeatureTests(unittest.TestCase):
             featured,
             include_opponent_adjusted_features=True,
         )
-        production_default = train_predictor(featured)
+        original_baseline = train_predictor(
+            featured,
+            include_prior_season_features=False,
+        )
 
         self.assertIn("neutral_site", with_indicator.spread_feature_columns)
         self.assertNotIn("neutral_site", without_indicator.spread_feature_columns)
@@ -172,10 +175,10 @@ class NeutralSiteFeatureTests(unittest.TestCase):
             "home_pregame_opponent_adjusted_margin",
             with_opponent_adjustment.spread_feature_columns,
         )
-        self.assertNotIn("neutral_site", production_default.spread_feature_columns)
+        self.assertNotIn("neutral_site", original_baseline.spread_feature_columns)
         self.assertNotIn(
             "home_pregame_opponent_adjusted_margin",
-            production_default.spread_feature_columns,
+            original_baseline.spread_feature_columns,
         )
         prior_season_result = games.iloc[[0]].copy()
         prior_season_result["id"] = 0
@@ -186,12 +189,9 @@ class NeutralSiteFeatureTests(unittest.TestCase):
             [prior_season_result, games], ignore_index=True
         )
         candidate_featured = build_matchup_features(candidate_games)
-        prior_season_experiment = train_predictor(
-            candidate_featured,
-            include_prior_season_features=True,
-        )
-        self.assertIn("home_prior_margin", prior_season_experiment.spread_feature_columns)
-        self.assertIn("home_prior_points_for", prior_season_experiment.total_feature_columns)
+        production_predictor = train_predictor(candidate_featured)
+        self.assertIn("home_prior_margin", production_predictor.spread_feature_columns)
+        self.assertIn("home_prior_points_for", production_predictor.total_feature_columns)
 
     def test_opponent_adjusted_margin_uses_only_pregame_opponent_history(self):
         games = pd.DataFrame([
