@@ -31,24 +31,115 @@ from src.model import (  # noqa: E402
 st.set_page_config(page_title="College Football Predictor", page_icon="🏈", layout="wide")
 st.markdown("""
 <style>
+.stApp, [data-testid="stAppViewContainer"] {
+    background: linear-gradient(160deg, #f8faf6 0%, #eef4ed 100%);
+    color: #17324d;
+}
 .block-container {max-width: 1120px; padding-top: 1.2rem;}
-[data-testid="stMetric"] {background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px;}
-.matchup-card {border: 1px solid #e2e8f0; border-radius: 14px; padding: 12px 16px; margin-bottom: 8px; background: white;}
+.stApp h1, .stApp h2, .stApp h3 {color: #17324d;}
+[data-testid="stHeader"] {background: rgba(248, 250, 246, 0.92);}
+.brand-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 18px 22px;
+    margin-bottom: 20px;
+    color: #ffffff;
+    background: linear-gradient(115deg, #17324d 0%, #1b6b4c 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-bottom: 3px solid #c4a04a;
+    border-radius: 16px;
+    box-shadow: 0 8px 22px rgba(23, 50, 77, 0.12);
+}
+.brand-mark {flex: 0 0 54px; width: 54px; height: 54px;}
+.brand-mark svg {display: block; width: 100%; height: 100%;}
+.brand-eyebrow {
+    margin: 0 0 4px;
+    color: #e4d7a8;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+.brand-title {
+    margin: 0;
+    color: #ffffff !important;
+    font-size: clamp(1.4rem, 3.2vw, 2rem);
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
+}
+.brand-subtitle {margin: 5px 0 0; color: #e1ebe5; font-size: 0.92rem;}
+[data-testid="stMetric"] {
+    background: #ffffff;
+    color: #17324d;
+    border: 1px solid #dce6dc;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: 0 2px 8px rgba(23, 50, 77, 0.04);
+}
+[data-testid="stMetricLabel"] p {color: #596b78 !important;}
+[data-testid="stMetricValue"] {color: #17324d !important;}
+.matchup-card {
+    border: 1px solid #dce6dc;
+    border-left: 3px solid #c4a04a;
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-bottom: 8px;
+    background: #ffffff;
+    box-shadow: 0 2px 8px rgba(23, 50, 77, 0.04);
+}
 .matchup-grid {display: grid; grid-template-columns: 1fr 70px 1fr; align-items: center; gap: 12px;}
 .team {display: flex; align-items: center; gap: 9px; min-width: 0;}
 .team.away {justify-content: flex-end; text-align: right;}
-.team-name {font-weight: 700; line-height: 1.15; color: #000000;}
+.team-name {font-weight: 700; line-height: 1.15; color: #17324d;}
 .team-logo {width: 38px; height: 38px; object-fit: contain;}
 .helmet-fallback {width: 38px; height: 38px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: white; font-size: 18px;}
 .matchup-score {text-align: center; font-weight: 800; font-size: 1.05rem;}
-.matchup-meta {text-align: center; color: #64748b; font-size: 0.82rem; margin-top: 5px;}
-.winner {font-size: 0.78rem; font-weight: 700; color: #0f766e;}
-.stTabs [data-baseweb="tab-list"] {gap: 8px; border-bottom: 1px solid #e2e8f0;}
-.stTabs [data-baseweb="tab"] {padding: 10px 14px; border-radius: 8px 8px 0 0;}
+.matchup-meta {text-align: center; color: #596b78; font-size: 0.82rem; margin-top: 5px;}
+.winner {font-size: 0.78rem; font-weight: 700; color: #1b6b4c;}
+.stTabs [data-baseweb="tab-list"] {gap: 8px; border-bottom: 1px solid #d5dfd5;}
+.stTabs [data-baseweb="tab"] {padding: 10px 14px; border-radius: 8px 8px 0 0; color: #526574;}
+.stTabs [data-baseweb="tab"][aria-selected="true"] {color: #1b6b4c;}
+.stTabs [data-baseweb="tab-highlight"] {background: #1b6b4c;}
+[data-testid="stBaseButton-primary"] {
+    background: #1b6b4c;
+    color: #ffffff;
+    border-color: #1b6b4c;
+}
+[data-testid="stBaseButton-primary"]:hover {
+    background: #15583e;
+    color: #ffffff;
+    border-color: #15583e;
+}
+@media (max-width: 520px) {
+    .brand-header {gap: 12px; padding: 14px;}
+    .brand-mark {flex-basis: 46px; width: 46px; height: 46px;}
+    .brand-subtitle {font-size: 0.82rem;}
+}
 </style>
 """, unsafe_allow_html=True)
-st.title("🏈 College Football Predictor")
-st.caption("Predictions, model performance, and data coverage for the 2026 season.")
+st.markdown("""
+<header class="brand-header">
+  <div class="brand-mark">
+    <svg viewBox="0 0 64 64" role="img" aria-labelledby="brand-icon-title">
+      <title id="brand-icon-title">Football on a field</title>
+      <rect x="1" y="1" width="62" height="62" rx="15" fill="#1b6b4c"/>
+      <rect x="11" y="15" width="42" height="34" rx="2" fill="none" stroke="#e8f0e8" stroke-width="2"/>
+      <path d="M32 15v34M11 32h42" stroke="#e8f0e8" stroke-width="1.5" opacity=".72"/>
+      <ellipse cx="32" cy="32" rx="15" ry="7.5" transform="rotate(-38 32 32)"
+        fill="#c4a04a" stroke="#ffffff" stroke-width="1.7"/>
+      <path d="m22 40 20-16m-12 5 4 4m1-8 4 4m-13 8 4 4"
+        fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>
+    </svg>
+  </div>
+  <div>
+    <p class="brand-eyebrow">2026 season · college football</p>
+    <h1 class="brand-title">College Football Predictor</h1>
+    <p class="brand-subtitle">Predictions, model performance, and data coverage.</p>
+  </div>
+</header>
+""", unsafe_allow_html=True)
 
 
 def team_asset(team_name: str, team_assets: dict) -> dict:
