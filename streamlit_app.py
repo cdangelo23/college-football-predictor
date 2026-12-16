@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import html
+import numpy as np
 
 import pandas as pd
 import requests
@@ -116,12 +117,13 @@ try:
     col2.metric("2026 regular-season training games", f"{regular_summary['completed']:,} completed")
     col3.metric("2026 bowl/CFP holdout games", f"{postseason_summary['games']:,}")
 
-    tab_overview, tab_validation, tab_postseason, tab_spread_experiment, tab_opponent_experiment = st.tabs([
+    tab_overview, tab_validation, tab_postseason, tab_spread_experiment, tab_opponent_experiment, tab_regular_review = st.tabs([
         "Data overview",
         "Historical validation",
         "2026 bowl & CFP test",
         "Spread MAE experiment",
         "Opponent-adjusted form",
+        "2026 regular-season review",
     ])
     with tab_overview:
         st.info("The postseason predictor is fit on completed 2026 regular-season games. Its input features for every postseason matchup are frozen from 2026 regular-season results only. Bowl/CFP outcomes are excluded from model fitting and feature history.")
@@ -256,6 +258,54 @@ try:
         if "opponent_adjusted_mae" not in st.session_state:
             st.info("Run the experiment to calculate results; they will appear below the tabs.")
 
+    with tab_regular_review:
+        st.subheader("2026 regular-season predictions vs actual scores")
+        st.caption(
+            "The model trains on 2020–2025 only. Each 2026 game is predicted from that team's results "
+            "before the game; 2026 outcomes are never used to fit the model or the game's own features."
+        )
+        if st.button("Calculate 2026 regular-season predictions", key="calculate_2026_regular_review"):
+            try:
+                with st.spinner("Training on 2020–2025 and evaluating 2026 regular-season games..."):
+                    completed_historical = historical.dropna(subset=["point_spread", "total_points"])
+                    if completed_historical.empty:
+                        raise ValueError("No completed 2020–2025 games are available for model training.")
+                    predictor = train_predictor(completed_historical)
+                    results, metrics = evaluate_holdout(predictor, regular_2026)
+                    results["actual_home_score"] = pd.to_numeric(results["homePoints"], errors="coerce")
+                    results["actual_away_score"] = pd.to_numeric(results["awayPoints"], errors="coerce")
+                    results["home_score_error"] = results["projected_home_score"] - results["actual_home_score"]
+                    results["away_score_error"] = results["projected_away_score"] - results["actual_away_score"]
+                    results["spread_error"] = results["predicted_home_margin"] - results["point_spread"]
+                    results["total_error"] = results["projected_total"] - results["total_points"]
+                    results["actual_winner"] = np.select(
+                        [results["point_spread"] > 0, results["point_spread"] < 0],
+                        ["Home", "Away"],
+                        default="Tie",
+                    )
+                    results["winner_correct"] = np.where(
+                        results["actual_winner"] == "Tie",
+                        results["predicted_winner"] == "Pick'em",
+                        results["predicted_winner"] == results["actual_winner"],
+                    )
+                    completed_results = results.dropna(subset=["point_spread", "total_points"]).copy()
+                    weekly = completed_results.groupby("week", dropna=False).agg(
+                        games=("id", "size"),
+                        spread_mae=("spread_error", lambda errors: errors.abs().mean()),
+                        total_mae=("total_error", lambda errors: errors.abs().mean()),
+                        winner_accuracy=("winner_correct", "mean"),
+                    ).reset_index()
+                    st.session_state["regular_season_review"] = {
+                        "results": results,
+                        "metrics": metrics,
+                        "weekly": weekly,
+                        "training_games": len(completed_historical),
+                    }
+            except ValueError as exc:
+                st.error(str(exc))
+        if "regular_season_review" not in st.session_state:
+            st.info("Run the evaluation to calculate results; they will appear below the tabs.")
+
     with tab_postseason:
         results = st.session_state.get("postseason_results")
         if results is None:
@@ -322,6 +372,50 @@ try:
         )
         st.dataframe(opponent_comparison["seasons"].round(2), width="stretch", hide_index=True)
         st.caption("Negative spread MAE change means improvement. 2020 is the seed season; validation folds are 2021–2025.")
+
+    regular_review = st.session_state.get("regular_season_review")
+    if regular_review:
+        st.divider()
+        st.subheader("2026 regular-season evaluation results")
+        st.caption(
+            f"Training games: {regular_review['training_games']:,} from 2020–2025. "
+            "Per-game 2026 features use results available before kickoff."
+        )
+        score = regular_review["metrics"]
+        if score:
+            a, b, c, d = st.columns(4)
+            a.metric("Completed games", f"{score['games']}")
+            b.metric("Spread MAE", f"{score['spread_mae']:.2f} pts")
+            c.metric("Total MAE", f"{score['total_mae']:.2f} pts")
+            d.metric("Winner accuracy", f"{score['winner_accuracy']:.1%}")
+            st.dataframe(regular_review["weekly"].round(2), width="stretch", hide_index=True)
+
+        results = regular_review["results"]
+        completed_results = results.dropna(subset=["point_spread", "total_points"]).copy()
+        if not completed_results.empty:
+            completed_results["largest_error"] = completed_results[
+                ["spread_error", "total_error"]
+            ].abs().max(axis=1)
+            detail_columns = [
+                "week", "startDate", "homeTeam", "awayTeam",
+                "projected_home_score", "actual_home_score",
+                "projected_away_score", "actual_away_score",
+                "predicted_home_margin", "point_spread", "spread_error",
+                "projected_total", "total_points", "total_error",
+                "predicted_winner", "actual_winner", "winner_correct",
+            ]
+            st.subheader("Largest prediction misses")
+            st.dataframe(
+                completed_results.nlargest(20, "largest_error")[detail_columns].round(2),
+                width="stretch",
+                hide_index=True,
+            )
+            st.download_button(
+                "Download all per-game results (CSV)",
+                data=completed_results[detail_columns].to_csv(index=False).encode("utf-8"),
+                file_name="2026_regular_season_predictions_vs_actuals.csv",
+                mime="text/csv",
+            )
 
 except CFBDConfigError as exc:
     st.error(str(exc))
