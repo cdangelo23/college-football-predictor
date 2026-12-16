@@ -169,66 +169,49 @@ try:
         )
         if st.button("Calculate ablation MAE", key="calculate_neutral_site_mae"):
             try:
-                variants = [
-                    ("Previous model", False, False),
-                    ("Neutral-site indicator only", True, False),
-                    ("Home-advantage exclusion only", False, True),
-                    ("Both changes", True, True),
-                ]
-                feature_sets = {
-                    False: build_matchup_features(
-                        historical_raw,
-                        exclude_neutral_from_home_advantage=False,
-                    ),
-                    True: historical,
-                }
-                variant_metrics = {}
-                for label, include_indicator, exclude_neutral_games in variants:
-                    variant_metrics[label] = chronological_validation(
-                        feature_sets[exclude_neutral_games],
-                        include_neutral_site_feature=include_indicator,
-                    )
+                with st.spinner("Training four variants on the 2021–2025 walk-forward folds..."):
+                    variants = [
+                        ("Previous model", False, False),
+                        ("Neutral-site indicator only", True, False),
+                        ("Home-advantage exclusion only", False, True),
+                        ("Both changes", True, True),
+                    ]
+                    feature_sets = {
+                        False: build_matchup_features(
+                            historical_raw,
+                            exclude_neutral_from_home_advantage=False,
+                        ),
+                        True: historical,
+                    }
+                    variant_metrics = {}
+                    for label, include_indicator, exclude_neutral_games in variants:
+                        variant_metrics[label] = chronological_validation(
+                            feature_sets[exclude_neutral_games],
+                            include_neutral_site_feature=include_indicator,
+                        )
 
-                season_rows = []
-                for index, base_row in enumerate(variant_metrics["Previous model"]["walk_forward"]):
-                    season_row = {"Season": base_row["season"], "Games": base_row["games"]}
-                    for label, _, _ in variants:
-                        fold = variant_metrics[label]["walk_forward"][index]
-                        season_row[f"{label} spread MAE"] = fold["spread_mae"]
-                    season_row["Previous total MAE"] = base_row["total_mae"]
-                    season_row["Both changes total MAE"] = variant_metrics["Both changes"]["walk_forward"][index]["total_mae"]
-                    season_rows.append(season_row)
+                    season_rows = []
+                    for index, base_row in enumerate(variant_metrics["Previous model"]["walk_forward"]):
+                        season_row = {"Season": base_row["season"], "Games": base_row["games"]}
+                        for label, _, _ in variants:
+                            fold = variant_metrics[label]["walk_forward"][index]
+                            season_row[f"{label} spread MAE"] = fold["spread_mae"]
+                        season_row["Previous total MAE"] = base_row["total_mae"]
+                        season_row["Both changes total MAE"] = variant_metrics["Both changes"]["walk_forward"][index]["total_mae"]
+                        season_rows.append(season_row)
 
-                st.session_state["neutral_site_ablation"] = {
-                    "seasons": pd.DataFrame(season_rows),
-                    "averages": {
-                        label: metrics["walk_forward_average"]
-                        for label, metrics in variant_metrics.items()
-                    },
-                }
+                    st.session_state["neutral_site_ablation"] = {
+                        "seasons": pd.DataFrame(season_rows),
+                        "averages": {
+                            label: metrics["walk_forward_average"]
+                            for label, metrics in variant_metrics.items()
+                        },
+                    }
             except ValueError as exc:
                 st.error(str(exc))
 
-        ablation = st.session_state.get("neutral_site_ablation")
-        if ablation:
-            averages = ablation["averages"]
-            metric_cols = st.columns(4)
-            for column, (label, average) in zip(metric_cols, averages.items()):
-                baseline = averages["Previous model"]["spread_mae"]
-                delta = average["spread_mae"] - baseline
-                column.metric(
-                    label,
-                    f"{average['spread_mae']:.2f} pts",
-                    f"{delta:+.2f} pts" if label != "Previous model" else None,
-                    delta_color="inverse",
-                )
-            st.dataframe(ablation["seasons"].round(2), width="stretch", hide_index=True)
-            baseline_total = averages["Previous model"]["total_mae"]
-            combined_total = averages["Both changes"]["total_mae"]
-            st.caption(
-                f"Total MAE control (previous vs both changes): {baseline_total:.2f} vs "
-                f"{combined_total:.2f} pts. Negative spread MAE change means improvement."
-            )
+        if "neutral_site_ablation" not in st.session_state:
+            st.info("Run the ablation to calculate and display results below the tabs.")
 
     with tab_postseason:
         results = st.session_state.get("postseason_results")
@@ -249,6 +232,29 @@ try:
             with st.expander("View game data"):
                 display_cols = [c for c in ["week", "startDate", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "point_spread", "total_points"] if c in results.columns]
                 st.dataframe(results[display_cols], width="stretch", hide_index=True)
+
+    ablation = st.session_state.get("neutral_site_ablation")
+    if ablation:
+        st.divider()
+        st.subheader("Neutral-site ablation results")
+        averages = ablation["averages"]
+        metric_cols = st.columns(4)
+        for column, (label, average) in zip(metric_cols, averages.items()):
+            baseline = averages["Previous model"]["spread_mae"]
+            delta = average["spread_mae"] - baseline
+            column.metric(
+                label,
+                f"{average['spread_mae']:.2f} pts",
+                f"{delta:+.2f} pts" if label != "Previous model" else None,
+                delta_color="inverse",
+            )
+        st.dataframe(ablation["seasons"].round(2), width="stretch", hide_index=True)
+        baseline_total = averages["Previous model"]["total_mae"]
+        combined_total = averages["Both changes"]["total_mae"]
+        st.caption(
+            f"Total MAE control (previous vs both changes): {baseline_total:.2f} vs "
+            f"{combined_total:.2f} pts. Negative spread MAE change means improvement."
+        )
 
 except CFBDConfigError as exc:
     st.error(str(exc))
