@@ -117,12 +117,10 @@ try:
     col2.metric("2026 regular-season training games", f"{regular_summary['completed']:,} completed")
     col3.metric("2026 bowl/CFP holdout games", f"{postseason_summary['games']:,}")
 
-    tab_overview, tab_validation, tab_postseason, tab_spread_experiment, tab_opponent_experiment, tab_regular_review = st.tabs([
+    tab_overview, tab_validation, tab_postseason, tab_regular_review = st.tabs([
         "Data overview",
         "Historical validation",
         "2026 bowl & CFP test",
-        "Spread MAE experiment",
-        "Opponent-adjusted form",
         "2026 regular-season review",
     ])
     with tab_overview:
@@ -160,103 +158,9 @@ try:
             a.metric("Spread MAE", f"{metrics['spread_mae']:.1f} pts")
             b.metric("Total MAE", f"{metrics['total_mae']:.1f} pts")
             c.metric("Winner accuracy", f"{metrics['winner_accuracy']:.1%}")
-            st.caption("Historical validation uses the previous model as the production baseline. Neutral-site alternatives are compared in the Spread MAE experiment tab.")
+            st.caption("Historical validation uses the production baseline; 2026 postseason results are evaluated separately.")
             with st.expander("View season-by-season validation"):
                 st.dataframe(pd.DataFrame(metrics["walk_forward"]), width="stretch", hide_index=True)
-
-    with tab_spread_experiment:
-        st.subheader("Neutral-site ablation: walk-forward comparison")
-        st.caption(
-            "Compare the previous model, each neutral-site change independently, and both together. "
-            "All use the same folds: 2020 is initial training; scored folds are 2021–2025. 2026 is excluded."
-        )
-        if st.button("Calculate ablation MAE", key="calculate_neutral_site_mae"):
-            try:
-                with st.spinner("Training four variants on the 2021–2025 walk-forward folds..."):
-                    variants = [
-                        ("Previous model", False, False),
-                        ("Neutral-site indicator only", True, False),
-                        ("Home-advantage exclusion only", False, True),
-                        ("Both changes", True, True),
-                    ]
-                    feature_sets = {
-                        False: build_matchup_features(
-                            historical_raw,
-                            exclude_neutral_from_home_advantage=False,
-                        ),
-                        True: build_matchup_features(
-                            historical_raw,
-                            exclude_neutral_from_home_advantage=True,
-                        ),
-                    }
-                    variant_metrics = {}
-                    for label, include_indicator, exclude_neutral_games in variants:
-                        variant_metrics[label] = chronological_validation(
-                            feature_sets[exclude_neutral_games],
-                            include_neutral_site_feature=include_indicator,
-                        )
-
-                    season_rows = []
-                    for index, base_row in enumerate(variant_metrics["Previous model"]["walk_forward"]):
-                        season_row = {"Season": base_row["season"], "Games": base_row["games"]}
-                        for label, _, _ in variants:
-                            fold = variant_metrics[label]["walk_forward"][index]
-                            season_row[f"{label} spread MAE"] = fold["spread_mae"]
-                        season_row["Previous total MAE"] = base_row["total_mae"]
-                        season_row["Both changes total MAE"] = variant_metrics["Both changes"]["walk_forward"][index]["total_mae"]
-                        season_rows.append(season_row)
-
-                    st.session_state["neutral_site_ablation"] = {
-                        "seasons": pd.DataFrame(season_rows),
-                        "averages": {
-                            label: metrics["walk_forward_average"]
-                            for label, metrics in variant_metrics.items()
-                        },
-                    }
-            except ValueError as exc:
-                st.error(str(exc))
-
-        if "neutral_site_ablation" not in st.session_state:
-            st.info("Run the ablation to calculate and display results below the tabs.")
-
-    with tab_opponent_experiment:
-        st.subheader("Opponent-adjusted form: walk-forward comparison")
-        st.caption(
-            "For each prior game, adjust a team's margin by subtracting the opponent's average point margin "
-            "known before that game (0 before the opponent has played). History resets each season. "
-            "The feature is spread-only; 2026 is excluded."
-        )
-        if st.button("Calculate opponent-adjusted MAE", key="calculate_opponent_adjusted_mae"):
-            try:
-                with st.spinner("Training baseline and opponent-adjusted models on the 2021–2025 folds..."):
-                    baseline_metrics = chronological_validation(historical)
-                    adjusted_metrics = chronological_validation(
-                        historical,
-                        include_opponent_adjusted_features=True,
-                    )
-                    season_rows = []
-                    for baseline_row, adjusted_row in zip(
-                        baseline_metrics["walk_forward"],
-                        adjusted_metrics["walk_forward"],
-                    ):
-                        season_rows.append({
-                            "Season": baseline_row["season"],
-                            "Games": baseline_row["games"],
-                            "Baseline spread MAE": baseline_row["spread_mae"],
-                            "Opponent-adjusted spread MAE": adjusted_row["spread_mae"],
-                            "Spread MAE change": adjusted_row["spread_mae"] - baseline_row["spread_mae"],
-                            "Baseline total MAE": baseline_row["total_mae"],
-                            "Opponent-adjusted total MAE": adjusted_row["total_mae"],
-                        })
-                    st.session_state["opponent_adjusted_mae"] = {
-                        "seasons": pd.DataFrame(season_rows),
-                        "baseline": baseline_metrics["walk_forward_average"],
-                        "adjusted": adjusted_metrics["walk_forward_average"],
-                    }
-            except ValueError as exc:
-                st.error(str(exc))
-        if "opponent_adjusted_mae" not in st.session_state:
-            st.info("Run the experiment to calculate results; they will appear below the tabs.")
 
     with tab_regular_review:
         st.subheader("2026 regular-season predictions vs actual scores")
@@ -325,53 +229,6 @@ try:
             with st.expander("View game data"):
                 display_cols = [c for c in ["week", "startDate", "homeTeam", "awayTeam", "projected_home_spread", "projected_total", "predicted_winner", "point_spread", "total_points"] if c in results.columns]
                 st.dataframe(results[display_cols], width="stretch", hide_index=True)
-
-    ablation = st.session_state.get("neutral_site_ablation")
-    if ablation:
-        st.divider()
-        st.subheader("Neutral-site ablation results")
-        averages = ablation["averages"]
-        metric_cols = st.columns(4)
-        for column, (label, average) in zip(metric_cols, averages.items()):
-            baseline = averages["Previous model"]["spread_mae"]
-            delta = average["spread_mae"] - baseline
-            column.metric(
-                label,
-                f"{average['spread_mae']:.2f} pts",
-                f"{delta:+.2f} pts" if label != "Previous model" else None,
-                delta_color="inverse",
-            )
-        st.dataframe(ablation["seasons"].round(2), width="stretch", hide_index=True)
-        baseline_total = averages["Previous model"]["total_mae"]
-        combined_total = averages["Both changes"]["total_mae"]
-        st.caption(
-            f"Total MAE control (previous vs both changes): {baseline_total:.2f} vs "
-            f"{combined_total:.2f} pts. Negative spread MAE change means improvement."
-        )
-
-    opponent_comparison = st.session_state.get("opponent_adjusted_mae")
-    if opponent_comparison:
-        st.divider()
-        st.subheader("Opponent-adjusted form results")
-        baseline = opponent_comparison["baseline"]
-        adjusted = opponent_comparison["adjusted"]
-        spread_change = adjusted["spread_mae"] - baseline["spread_mae"]
-        a, b, c = st.columns(3)
-        a.metric("Baseline spread MAE", f"{baseline['spread_mae']:.2f} pts")
-        b.metric(
-            "Opponent-adjusted spread MAE",
-            f"{adjusted['spread_mae']:.2f} pts",
-            f"{spread_change:+.2f} pts",
-            delta_color="inverse",
-        )
-        c.metric(
-            "Total MAE control",
-            f"{adjusted['total_mae']:.2f} pts",
-            f"{adjusted['total_mae'] - baseline['total_mae']:+.2f} pts",
-            delta_color="inverse",
-        )
-        st.dataframe(opponent_comparison["seasons"].round(2), width="stretch", hide_index=True)
-        st.caption("Negative spread MAE change means improvement. 2020 is the seed season; validation folds are 2021–2025.")
 
     regular_review = st.session_state.get("regular_season_review")
     if regular_review:
