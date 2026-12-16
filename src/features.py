@@ -18,12 +18,24 @@ FEATURE_COLUMNS = [
 SPREAD_ONLY_FEATURE_COLUMNS = [
     "home_team_home_advantage",
     "away_team_home_advantage",
+    "neutral_site",
 ]
 SPREAD_FEATURE_COLUMNS = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
 
 
+def _neutral_site_flag(value: object) -> float:
+    if pd.isna(value):
+        return float("nan")
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1", "yes"}:
+        return 1.0
+    if normalized in {"false", "0", "no"}:
+        return 0.0
+    return float("nan")
+
+
 def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
-    """Build chronological, pregame-only team form and home-advantage features."""
+    """Build chronological, pregame-only team form and spread features."""
     required = {"id", "season", "week", "home_team_key", "away_team_key"}
     missing = required - set(games.columns)
     if missing:
@@ -34,6 +46,8 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
     frame = games.copy().reset_index(drop=True)
     frame["home_points_numeric"] = pd.to_numeric(frame["homePoints"], errors="coerce")
     frame["away_points_numeric"] = pd.to_numeric(frame["awayPoints"], errors="coerce")
+    neutral_site = frame.get("neutralSite", pd.Series(pd.NA, index=frame.index))
+    frame["neutral_site"] = neutral_site.map(_neutral_site_flag)
     date_col = "start_date" if "start_date" in frame.columns else "startDate"
     frame["_kickoff"] = (
         pd.to_datetime(frame[date_col], utc=True, errors="coerce")
@@ -45,14 +59,14 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
     ).reset_index(drop=True)
     frame["_date_key"] = frame["_kickoff"].dt.strftime("%Y-%m-%d").fillna("unknown")
 
-    # PF, PA, win flag, team-perspective margin; home and away margins separately.
-    history: dict[tuple[Any, str], list[tuple[float, float, float, float, float | None]]] = defaultdict(list)
+    # PF, PA, win flag, team-perspective margin, and venue class.
+    history: dict[tuple[Any, str], list[tuple[float, float, float, float, str]]] = defaultdict(list)
     feature_records: dict[Any, dict[str, float]] = {}
     groups = frame.groupby(["season", "week", "_date_key"], sort=False, dropna=False)
     for (season, _week, _date), day in groups:
         pending_updates = []
         for row in day.itertuples(index=False):
-            record: dict[str, float] = {}
+            record: dict[str, float] = {"neutral_site": row.neutral_site}
             for side in ("home", "away"):
                 team_key = getattr(row, f"{side}_team_key")
                 team_history = history[(season, str(team_key))] if pd.notna(team_key) else []
@@ -62,8 +76,8 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
                     record[prefix + "points_against"] = sum(x[1] for x in team_history) / len(team_history)
                     record[prefix + "win_rate"] = sum(x[2] for x in team_history) / len(team_history)
                     record[prefix + "margin"] = record[prefix + "points_for"] - record[prefix + "points_against"]
-                    home_margins = [x[3] for x in team_history if x[4] is not None]
-                    away_margins = [x[3] for x in team_history if x[4] is None]
+                    home_margins = [x[3] for x in team_history if x[4] == "home"]
+                    away_margins = [x[3] for x in team_history if x[4] == "away"]
                     record[f"{side}_team_home_advantage"] = (
                         sum(home_margins) / len(home_margins) - sum(away_margins) / len(away_margins)
                         if home_margins and away_margins else float("nan")
@@ -78,13 +92,16 @@ def build_matchup_features(games: pd.DataFrame) -> pd.DataFrame:
             if pd.notna(home_points) and pd.notna(away_points):
                 margin = float(home_points - away_points)
                 home_team, away_team = str(row.home_team_key), str(row.away_team_key)
+                neutral_flag = row.neutral_site
+                home_venue = "neutral" if neutral_flag == 1 else "home" if neutral_flag == 0 else "unknown"
+                away_venue = "neutral" if neutral_flag == 1 else "away" if neutral_flag == 0 else "unknown"
                 pending_updates.extend([
-                    (season, home_team, float(home_points), float(away_points), float(margin > 0), margin, margin),
-                    (season, away_team, float(away_points), float(home_points), float(margin < 0), -margin, None),
+                    (season, home_team, float(home_points), float(away_points), float(margin > 0), margin, home_venue),
+                    (season, away_team, float(away_points), float(home_points), float(margin < 0), -margin, away_venue),
                 ])
         # Same-day games do not inform one another.
-        for season_key, team, scored, allowed, won, team_margin, home_margin in pending_updates:
-            history[(season_key, team)].append((scored, allowed, won, team_margin, home_margin))
+        for season_key, team, scored, allowed, won, team_margin, venue in pending_updates:
+            history[(season_key, team)].append((scored, allowed, won, team_margin, venue))
 
     all_features = FEATURE_COLUMNS + SPREAD_ONLY_FEATURE_COLUMNS
     mapped = {column: {game_id: values[column] for game_id, values in feature_records.items()} for column in all_features}
