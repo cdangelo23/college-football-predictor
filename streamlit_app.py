@@ -30,7 +30,7 @@ st.markdown("""
 .matchup-grid {display: grid; grid-template-columns: 1fr 70px 1fr; align-items: center; gap: 12px;}
 .team {display: flex; align-items: center; gap: 9px; min-width: 0;}
 .team.away {justify-content: flex-end; text-align: right;}
-.team-name {font-weight: 700; line-height: 1.15;}
+.team-name {font-weight: 700; line-height: 1.15; color: #000000;}
 .team-logo {width: 38px; height: 38px; object-fit: contain;}
 .helmet-fallback {width: 38px; height: 38px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: white; font-size: 18px;}
 .matchup-score {text-align: center; font-weight: 800; font-size: 1.05rem;}
